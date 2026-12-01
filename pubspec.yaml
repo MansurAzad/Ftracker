@@ -1,0 +1,28 @@
+name: firoza_incentive_tracker
+description: Firoza Enterprise - Incentive & Target Tracker with installment (EMI) sale and finance-partner settlement tracking for 8 mobile brands.
+publish_to: 'none'
+version: 1.2.0+3
+environment:
+  sdk: '>=3.3.0 <4.0.0'
+dependencies:
+  flutter:
+    sdk: flutter
+  cupertino_icons: ^1.0.6
+  provider: ^6.1.2
+  fl_chart: ^0.68.0
+  intl: ^0.19.0
+  shared_preferences: ^2.2.3
+  sqflite: ^2.3.3+1
+  path: ^1.9.0
+  path_provider: ^2.1.4
+  share_plus: ^10.0.3
+  file_picker: ^8.1.6
+  google_fonts: ^6.2.1
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^3.0.0
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/images/
