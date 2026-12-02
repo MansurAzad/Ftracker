@@ -1,5 +1,8 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:share_plus/share_plus.dart';
 
 import '../../core/constants/brands.dart';
 import '../../core/theme/app_theme.dart';
@@ -52,6 +55,49 @@ class _S extends State<ClaimsScreen> {
       context,
       MaterialPageRoute(builder: (_) => const AddClaimScreen()),
     );
+  }
+
+  /// সংরক্ষিত ডকুমেন্ট খোলে — ছবি হলে ডায়ালগে দেখায়,
+  /// PDF/অন্য ফাইল হলে শেয়ার শিট দিয়ে খোলা/পাঠানো যায়।
+  /// ফাইলটি ফোনে না থাকলে জানিয়ে দেয়।
+  Future<void> _openDocument(BuildContext context, String path) async {
+    final file = File(path);
+    if (!await file.exists()) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+              content: Text('ডকুমেন্ট ফাইলটি ফোনে পাওয়া যায়নি')),
+        );
+      }
+      return;
+    }
+    final ext = path.split('.').last.toLowerCase();
+    const imageExts = {'jpg', 'jpeg', 'png', 'gif', 'webp'};
+    if (imageExts.contains(ext)) {
+      await showDialog<void>(
+        context: context,
+        builder: (dCtx) => AlertDialog(
+          title: Text(path.split('/').last),
+          content: Image.file(file),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dCtx),
+              child: const Text('বন্ধ করুন'),
+            ),
+            FilledButton.icon(
+              onPressed: () {
+                Navigator.pop(dCtx);
+                Share.shareXFiles([XFile(path)]);
+              },
+              icon: const Icon(Icons.share_outlined, size: 18),
+              label: const Text('শেয়ার করুন'),
+            ),
+          ],
+        ),
+      );
+    } else {
+      await Share.shareXFiles([XFile(path)]);
+    }
   }
 
   void _showDetail(Claim claim) {
@@ -119,6 +165,20 @@ class _S extends State<ClaimsScreen> {
                 _row('রেফারেন্স নম্বর', c.referenceNo),
               _row('পরিমাণ', Fmt.taka(c.amount)),
               _row('তারিখ', Fmt.date(c.date)),
+              if (c.documentPath.isNotEmpty) ...[
+                const SizedBox(height: 4),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.attach_file_outlined,
+                      color: AppColors.primary),
+                  title: Text(c.documentPath.split('/').last,
+                      overflow: TextOverflow.ellipsis),
+                  subtitle: const Text('সংযুক্ত ডকুমেন্ট'),
+                  trailing: const Icon(Icons.open_in_new_outlined),
+                  onTap: () =>
+                      _openDocument(sheetContext, c.documentPath),
+                ),
+              ],
               const SizedBox(height: 16),
               Row(
                 children: [
@@ -304,9 +364,20 @@ class _S extends State<ClaimsScreen> {
                       mainAxisAlignment: MainAxisAlignment.center,
                       crossAxisAlignment: CrossAxisAlignment.end,
                       children: [
-                        Text(Fmt.taka(c.amount),
-                            style: const TextStyle(
-                                fontWeight: FontWeight.w700)),
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (c.documentPath.isNotEmpty)
+                              const Padding(
+                                padding: EdgeInsets.only(right: 6),
+                                child: Icon(Icons.attach_file_outlined,
+                                    size: 16, color: AppColors.primary),
+                              ),
+                            Text(Fmt.taka(c.amount),
+                                style: const TextStyle(
+                                    fontWeight: FontWeight.w700)),
+                          ],
+                        ),
                         const SizedBox(height: 2),
                         Text(Fmt.date(c.date),
                             style: const TextStyle(

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The launch screen background. -->
+<!-- TODO: add launcher icons (android/app/src/main/res/mipmap-*/) and
+     restore the centred icon bitmap below once they exist. The bitmap
+     line is intentionally omitted so the build does not reference a
+     missing @mipmap/ic_launcher asset. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="@android:color/white" />
+</layer-list>

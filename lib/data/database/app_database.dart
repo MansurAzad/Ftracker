@@ -5,24 +5,36 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:sqflite/sqflite.dart';
 
+import '../models/directory.dart';
 import '../models/incentive.dart';
 import '../models/installment_sale.dart';
+import '../models/policy.dart';
 import '../models/stock.dart';
 
 /// অ্যাপের একমাত্র ডাটাবেজ — সব ডেটা এই একটি SQLite ফাইলে থাকে:
 /// `firoza_tracker.db` (অ্যাপের documents ফোল্ডারে)।
 ///
-/// স্কিমা v2 (আগে v1 ছিল):
+/// স্কিমা v3 (আগে v2 ছিল):
 /// - brand_targets        : ৮ ব্র্যান্ডের মাসিক টার্গেট ও অর্জন —
 ///   v2-তে PRIMARY KEY (brand_id, month), অর্থাৎ প্রতি মাসে
 ///   প্রতি ব্র্যান্ডের আলাদা সারি।
 /// - incentive_rules      : রিটেইলার / ব্র্যান্ড শপ / ডিলার ইনসেনটিভ
-/// - claims               : ইনসেনটিভ ক্লেইম (v2-তে reference_no কলাম)
+///   (v3-তে document_path কলাম)
+/// - claims               : ইনসেনটিভ ক্লেইম (v2-তে reference_no কলাম,
+///   v3-তে document_path কলাম)
 /// - installment_sales    : কিস্তিতে বিক্রি (ডাউন পেমেন্টসহ)
+///   (v3-তে partner_sla_days ও customer_id কলাম)
 /// - settlement_receipts  : পার্টনারের ব্যাংক জমার রিসিট (sale-এর সঙ্গে যুক্ত)
+///   (v3-তে fee_amount / fee_reason / bank_matched / clawback কলাম)
 /// - stock_items          : স্টকের মোবাইল (IMEI UNIQUE) — v2-তে নতুন
 /// - sales                : বিক্রির রেকর্ড (নগদ / কিস্তি) — v2-তে নতুন
+///   (v3-তে shop_id / staff_id / retailer_id / customer_id কলাম)
 /// - customers            : ক্রেতা (ফোন UNIQUE) — v2-তে নতুন
+/// - shops / staff / retailers : দোকান, স্টাফ ও রিটেইলার — v3-তে নতুন
+/// - policies             : প্রতি ব্র্যান্ডের পলিসি রেকর্ড — v3-তে নতুন
+/// - audit_log            : তৈরি/বদল/মোছার append-only লগ — v3-তে নতুন
+/// - partner_settings     : পার্টনার প্রতি SLA (দিন) — v3-তে নতুন
+/// - backup_records       : অ্যাপে তৈরি ব্যাকআপের মেটাডেটা — v3-তে নতুন
 ///
 /// মাইগ্রেশন v1 → v2 (onUpgrade):
 /// 1. brand_targets_v2 বানিয়ে পুরোনো সারিগুলো কপি করা হয় —
@@ -31,12 +43,21 @@ import '../models/stock.dart';
 /// 2. stock_items / sales / customers টেবিল তৈরি হয়।
 /// 3. claims-এ reference_no কলাম যোগ হয় এবং পুরোনো প্রতিটি
 ///    ক্লেইমে 'FZ-' + id-র প্রথম ৮ অক্ষর (বড় হাতের) বসে।
+///
+/// মাইগ্রেশন v2 → v3 (onUpgrade): কোনো ডেটা মোছা হয় না —
+/// 1. shops / staff / retailers / policies / audit_log /
+///    partner_settings / backup_records টেবিল তৈরি হয়।
+/// 2. settlement_receipts, installment_sales, claims,
+///    incentive_rules ও sales-এ নতুন কলাম যোগ হয় (ডিফল্ট
+///    মানসহ — পুরোনো সারি অটুট থাকে)। কলাম আগেই থাকলে
+///    (যেমন v1 → v3 সরাসরি আপগ্রেডে sales নতুন করে তৈরি
+///    হয়েছে) সেটি বাদ দেওয়া হয়।
 class AppDatabase {
   AppDatabase._();
   static final AppDatabase instance = AppDatabase._();
 
   static const String fileName = 'firoza_tracker.db';
-  static const int schemaVersion = 2;
+  static const int schemaVersion = 3;
 
   Database? _db;
 
@@ -73,18 +94,22 @@ class AppDatabase {
         await db.execute('PRAGMA foreign_keys = ON');
       },
       onCreate: (db, version) async {
-        await _createV2Schema(db);
+        await _createV3Schema(db);
       },
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion < 2) {
           await _migrateV1ToV2(db);
         }
+        if (oldVersion < 3) {
+          await _migrateV2ToV3(db);
+        }
       },
     );
   }
 
-  /// v2 স্কিমা সরাসরি তৈরি (নতুন ইনস্টলের জন্য)।
-  static Future<void> _createV2Schema(DatabaseExecutor db) async {
+  /// v3 স্কিমা সরাসরি তৈরি (নতুন ইনস্টলের জন্য)।
+  /// v2-র সব টেবিল + v3-র নতুন কলাম ও নতুন টেবিল — একসঙ্গে।
+  static Future<void> _createV3Schema(DatabaseExecutor db) async {
     await db.execute('''
       CREATE TABLE brand_targets(
         brand_id TEXT NOT NULL,
@@ -103,7 +128,8 @@ class AppDatabase {
         type TEXT NOT NULL,
         amount_per_unit REAL NOT NULL DEFAULT 0,
         period TEXT NOT NULL DEFAULT '',
-        policy_note TEXT NOT NULL DEFAULT ''
+        policy_note TEXT NOT NULL DEFAULT '',
+        document_path TEXT NOT NULL DEFAULT ''
       )''');
     await db.execute('''
       CREATE TABLE claims(
@@ -113,7 +139,8 @@ class AppDatabase {
         amount REAL NOT NULL DEFAULT 0,
         status TEXT NOT NULL,
         date TEXT NOT NULL,
-        reference_no TEXT NOT NULL DEFAULT ''
+        reference_no TEXT NOT NULL DEFAULT '',
+        document_path TEXT NOT NULL DEFAULT ''
       )''');
     await db.execute('''
       CREATE TABLE installment_sales(
@@ -133,7 +160,9 @@ class AppDatabase {
         tenure_months INTEGER NOT NULL DEFAULT 6,
         partner_application_id TEXT NOT NULL DEFAULT '',
         expected_settlement_date TEXT,
-        note TEXT NOT NULL DEFAULT ''
+        note TEXT NOT NULL DEFAULT '',
+        partner_sla_days INTEGER,
+        customer_id TEXT NOT NULL DEFAULT ''
       )''');
     await db.execute('''
       CREATE TABLE settlement_receipts(
@@ -143,10 +172,132 @@ class AppDatabase {
         date TEXT NOT NULL,
         bank_reference TEXT NOT NULL DEFAULT '',
         note TEXT NOT NULL DEFAULT '',
+        fee_amount REAL NOT NULL DEFAULT 0,
+        fee_reason TEXT NOT NULL DEFAULT '',
+        bank_matched INTEGER NOT NULL DEFAULT 0,
+        clawback INTEGER NOT NULL DEFAULT 0,
         FOREIGN KEY(sale_id) REFERENCES installment_sales(id)
           ON DELETE CASCADE
       )''');
     await _createNewTables(db);
+    await _createV3Tables(db);
+  }
+
+  /// v3-তে নতুন সাত টেবিল (onCreate ও মাইগ্রেশন — দুই জায়গাতেই)।
+  static Future<void> _createV3Tables(DatabaseExecutor db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS shops(
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        brand_id TEXT NOT NULL DEFAULT '',
+        address TEXT NOT NULL DEFAULT '',
+        phone TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL
+      )''');
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS staff(
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        phone TEXT NOT NULL DEFAULT '',
+        shop_id TEXT NOT NULL DEFAULT '',
+        role TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL
+      )''');
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS retailers(
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        phone TEXT NOT NULL DEFAULT '',
+        shop TEXT NOT NULL DEFAULT '',
+        area TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL
+      )''');
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS policies(
+        id TEXT PRIMARY KEY,
+        brand_id TEXT NOT NULL,
+        title TEXT NOT NULL,
+        body TEXT NOT NULL DEFAULT '',
+        effective_from TEXT,
+        created_at TEXT NOT NULL
+      )''');
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS audit_log(
+        id TEXT PRIMARY KEY,
+        entity_type TEXT NOT NULL,
+        entity_id TEXT NOT NULL DEFAULT '',
+        action TEXT NOT NULL,
+        actor TEXT NOT NULL DEFAULT 'manager',
+        detail TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL
+      )''');
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS partner_settings(
+        partner_id TEXT PRIMARY KEY,
+        sla_days INTEGER,
+        note TEXT NOT NULL DEFAULT ''
+      )''');
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS backup_records(
+        id TEXT PRIMARY KEY,
+        file_name TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        size_bytes INTEGER NOT NULL DEFAULT 0,
+        record_count INTEGER NOT NULL DEFAULT 0,
+        format_version INTEGER NOT NULL DEFAULT 3,
+        checksum TEXT NOT NULL DEFAULT ''
+      )''');
+  }
+
+  /// মাইগ্রেশন v2 → v3 — কোনো ডেটা মোছা হয় না।
+  /// নতুন টেবিল তৈরি + নতুন কলাম যোগ (ডিফল্ট মানসহ)।
+  static Future<void> _migrateV2ToV3(Database db) async {
+    await _createV3Tables(db);
+
+    // settlement_receipts: ফি / ব্যাংক মিল / ক্লব্যাক।
+    await _addColumnIfMissing(db, 'settlement_receipts',
+        'fee_amount REAL NOT NULL DEFAULT 0');
+    await _addColumnIfMissing(db, 'settlement_receipts',
+        "fee_reason TEXT NOT NULL DEFAULT ''");
+    await _addColumnIfMissing(db, 'settlement_receipts',
+        'bank_matched INTEGER NOT NULL DEFAULT 0');
+    await _addColumnIfMissing(db, 'settlement_receipts',
+        'clawback INTEGER NOT NULL DEFAULT 0');
+    // installment_sales: SLA দিন (nullable — বানানো মান নয়)
+    // ও কাস্টমারের সঙ্গে যুক্তি।
+    await _addColumnIfMissing(
+        db, 'installment_sales', 'partner_sla_days INTEGER');
+    await _addColumnIfMissing(db, 'installment_sales',
+        "customer_id TEXT NOT NULL DEFAULT ''");
+    // claims / incentive_rules: ডকুমেন্টের পথ।
+    await _addColumnIfMissing(
+        db, 'claims', "document_path TEXT NOT NULL DEFAULT ''");
+    await _addColumnIfMissing(db, 'incentive_rules',
+        "document_path TEXT NOT NULL DEFAULT ''");
+    // sales: দোকান / স্টাফ / রিটেইলার / কাস্টমারের সঙ্গে যুক্তি।
+    await _addColumnIfMissing(
+        db, 'sales', "shop_id TEXT NOT NULL DEFAULT ''");
+    await _addColumnIfMissing(
+        db, 'sales', "staff_id TEXT NOT NULL DEFAULT ''");
+    await _addColumnIfMissing(
+        db, 'sales', "retailer_id TEXT NOT NULL DEFAULT ''");
+    await _addColumnIfMissing(
+        db, 'sales', "customer_id TEXT NOT NULL DEFAULT ''");
+  }
+
+  /// [table]-এ [columnDef]-এর কলাম না থাকলে যোগ করে; থাকলে
+  /// কিছু করে না। v1 → v3 সরাসরি আপগ্রেডে sales টেবিল
+  /// নতুন করে তৈরি হয় (তাতে v3 কলাম আগেই থাকে) — তখন
+  /// ALTER করলে 'duplicate column' হতো, তাই এই যাচাই।
+  static Future<void> _addColumnIfMissing(
+      DatabaseExecutor db, String table, String columnDef) async {
+    final column = columnDef.split(' ').first;
+    final info = await db.rawQuery('PRAGMA table_info($table)');
+    final exists =
+        info.any((row) => (row['name'] as String?) == column);
+    if (!exists) {
+      await db.execute('ALTER TABLE $table ADD COLUMN $columnDef');
+    }
   }
 
   /// v2-তে নতুন তিন টেবিল (onCreate ও মাইগ্রেশন — দুই জায়গাতেই)।
@@ -178,7 +329,11 @@ class AppDatabase {
         partner_id TEXT NOT NULL DEFAULT '',
         installment_sale_id TEXT NOT NULL DEFAULT '',
         stock_item_id TEXT NOT NULL DEFAULT '',
-        note TEXT NOT NULL DEFAULT ''
+        note TEXT NOT NULL DEFAULT '',
+        shop_id TEXT NOT NULL DEFAULT '',
+        staff_id TEXT NOT NULL DEFAULT '',
+        retailer_id TEXT NOT NULL DEFAULT '',
+        customer_id TEXT NOT NULL DEFAULT ''
       )''');
     await db.execute('''
       CREATE TABLE customers(
@@ -284,6 +439,7 @@ class AppDatabase {
               'amountPerUnit': r['amount_per_unit'],
               'period': r['period'],
               'policyNote': r['policy_note'],
+              'documentPath': r['document_path'],
             }))
         .toList();
   }
@@ -300,6 +456,7 @@ class AppDatabase {
         'amount_per_unit': r.amountPerUnit,
         'period': r.period,
         'policy_note': r.policyNote,
+        'document_path': r.documentPath,
       },
       conflictAlgorithm: ConflictAlgorithm.replace,
     );
@@ -323,6 +480,7 @@ class AppDatabase {
               'status': r['status'],
               'date': r['date'],
               'referenceNo': r['reference_no'],
+              'documentPath': r['document_path'],
             }))
         .toList();
   }
@@ -341,6 +499,7 @@ class AppDatabase {
         'status': c.status.name,
         'date': c.date.toIso8601String(),
         'reference_no': referenceNo,
+        'document_path': c.documentPath,
       },
       conflictAlgorithm: ConflictAlgorithm.replace,
     );
@@ -371,6 +530,8 @@ class AppDatabase {
         'expected_settlement_date':
             s.expectedSettlementDate?.toIso8601String(),
         'note': s.note,
+        'partner_sla_days': s.partnerSlaDays,
+        'customer_id': s.customerId,
       };
 
   Future<List<InstallmentSale>> loadSales() async {
@@ -387,6 +548,10 @@ class AppDatabase {
               date: DateTime.parse(r['date'] as String),
               bankReference: r['bank_reference'] as String,
               note: r['note'] as String,
+              feeAmount: (r['fee_amount'] as num?)?.toDouble() ?? 0,
+              feeReason: (r['fee_reason'] as String?) ?? '',
+              bankMatched: ((r['bank_matched'] as num?) ?? 0) != 0,
+              clawback: ((r['clawback'] as num?) ?? 0) != 0,
             ),
           );
     }
@@ -412,6 +577,8 @@ class AppDatabase {
                   .map((e) => e.toJson())
                   .toList(),
               'note': r['note'],
+              'partnerSlaDays': r['partner_sla_days'],
+              'customerId': r['customer_id'],
             }))
         .toList();
   }
@@ -432,6 +599,10 @@ class AppDatabase {
           'date': r.date.toIso8601String(),
           'bank_reference': r.bankReference,
           'note': r.note,
+          'fee_amount': r.feeAmount,
+          'fee_reason': r.feeReason,
+          'bank_matched': r.bankMatched ? 1 : 0,
+          'clawback': r.clawback ? 1 : 0,
         });
       }
     });
@@ -506,6 +677,10 @@ class AppDatabase {
         'installment_sale_id': s.installmentSaleId,
         'stock_item_id': s.stockItemId,
         'note': s.note,
+        'shop_id': s.shopId,
+        'staff_id': s.staffId,
+        'retailer_id': s.retailerId,
+        'customer_id': s.customerId,
       };
 
   /// দ্রষ্টব্য: loadSales() কিস্তি-বিক্রি (InstallmentSale) পড়ে;
@@ -529,6 +704,10 @@ class AppDatabase {
               'installmentSaleId': r['installment_sale_id'],
               'stockItemId': r['stock_item_id'],
               'note': r['note'],
+              'shopId': r['shop_id'],
+              'staffId': r['staff_id'],
+              'retailerId': r['retailer_id'],
+              'customerId': r['customer_id'],
             }))
         .toList();
   }
@@ -581,6 +760,267 @@ class AppDatabase {
     await db.delete('customers', where: 'id = ?', whereArgs: [id]);
   }
 
+  // ---------- দোকান ----------
+  Future<List<Shop>> loadShops() async {
+    final db = await database;
+    final rows = await db.query('shops', orderBy: 'name ASC');
+    return rows
+        .map((r) => Shop.fromJson({
+              'id': r['id'],
+              'name': r['name'],
+              'brandId': r['brand_id'],
+              'address': r['address'],
+              'phone': r['phone'],
+              'createdAt': r['created_at'],
+            }))
+        .toList();
+  }
+
+  Future<void> saveShop(Shop s) async {
+    final db = await database;
+    await db.insert(
+      'shops',
+      {
+        'id': s.id,
+        'name': s.name,
+        'brand_id': s.brandId,
+        'address': s.address,
+        'phone': s.phone,
+        'created_at': s.createdAt.toIso8601String(),
+      },
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  Future<void> deleteShop(String id) async {
+    final db = await database;
+    await db.delete('shops', where: 'id = ?', whereArgs: [id]);
+  }
+
+  // ---------- স্টাফ ----------
+  Future<List<StaffMember>> loadStaff() async {
+    final db = await database;
+    final rows = await db.query('staff', orderBy: 'name ASC');
+    return rows
+        .map((r) => StaffMember.fromJson({
+              'id': r['id'],
+              'name': r['name'],
+              'phone': r['phone'],
+              'shopId': r['shop_id'],
+              'role': r['role'],
+              'createdAt': r['created_at'],
+            }))
+        .toList();
+  }
+
+  Future<void> saveStaff(StaffMember s) async {
+    final db = await database;
+    await db.insert(
+      'staff',
+      {
+        'id': s.id,
+        'name': s.name,
+        'phone': s.phone,
+        'shop_id': s.shopId,
+        'role': s.role,
+        'created_at': s.createdAt.toIso8601String(),
+      },
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  Future<void> deleteStaff(String id) async {
+    final db = await database;
+    await db.delete('staff', where: 'id = ?', whereArgs: [id]);
+  }
+
+  // ---------- রিটেইলার ----------
+  Future<List<Retailer>> loadRetailers() async {
+    final db = await database;
+    final rows = await db.query('retailers', orderBy: 'name ASC');
+    return rows
+        .map((r) => Retailer.fromJson({
+              'id': r['id'],
+              'name': r['name'],
+              'phone': r['phone'],
+              'shop': r['shop'],
+              'area': r['area'],
+              'createdAt': r['created_at'],
+            }))
+        .toList();
+  }
+
+  Future<void> saveRetailer(Retailer r) async {
+    final db = await database;
+    await db.insert(
+      'retailers',
+      {
+        'id': r.id,
+        'name': r.name,
+        'phone': r.phone,
+        'shop': r.shop,
+        'area': r.area,
+        'created_at': r.createdAt.toIso8601String(),
+      },
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  Future<void> deleteRetailer(String id) async {
+    final db = await database;
+    await db.delete('retailers', where: 'id = ?', whereArgs: [id]);
+  }
+
+  // ---------- ব্র্যান্ড পলিসি ----------
+  Future<List<Policy>> loadPolicies() async {
+    final db = await database;
+    final rows = await db.query('policies', orderBy: 'created_at DESC');
+    return rows
+        .map((r) => Policy.fromJson({
+              'id': r['id'],
+              'brandId': r['brand_id'],
+              'title': r['title'],
+              'body': r['body'],
+              'effectiveFrom': r['effective_from'],
+              'createdAt': r['created_at'],
+            }))
+        .toList();
+  }
+
+  Future<void> savePolicy(Policy p) async {
+    final db = await database;
+    await db.insert(
+      'policies',
+      {
+        'id': p.id,
+        'brand_id': p.brandId,
+        'title': p.title,
+        'body': p.body,
+        'effective_from': p.effectiveFrom?.toIso8601String(),
+        'created_at': p.createdAt.toIso8601String(),
+      },
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  Future<void> deletePolicy(String id) async {
+    final db = await database;
+    await db.delete('policies', where: 'id = ?', whereArgs: [id]);
+  }
+
+  // ---------- অডিট লগ (append-only) ----------
+  /// নতুন সারি আগে — [limit] ডিফল্ট ২০০।
+  Future<List<AuditLogEntry>> loadAuditLog({int limit = 200}) async {
+    final db = await database;
+    final rows = await db.query('audit_log',
+        orderBy: 'created_at DESC', limit: limit);
+    return rows
+        .map((r) => AuditLogEntry.fromJson({
+              'id': r['id'],
+              'entityType': r['entity_type'],
+              'entityId': r['entity_id'],
+              'action': r['action'],
+              'actor': r['actor'],
+              'detail': r['detail'],
+              'createdAt': r['created_at'],
+            }))
+        .toList();
+  }
+
+  Future<void> saveAuditLog(AuditLogEntry e) async {
+    final db = await database;
+    await db.insert(
+      'audit_log',
+      {
+        'id': e.id,
+        'entity_type': e.entityType,
+        'entity_id': e.entityId,
+        'action': e.action,
+        'actor': e.actor,
+        'detail': e.detail,
+        'created_at': e.createdAt.toIso8601String(),
+      },
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  Future<void> deleteAuditLog(String id) async {
+    final db = await database;
+    await db.delete('audit_log', where: 'id = ?', whereArgs: [id]);
+  }
+
+  // ---------- পার্টনার SLA সেটিং ----------
+  Future<List<PartnerSetting>> loadPartnerSettings() async {
+    final db = await database;
+    final rows = await db.query('partner_settings');
+    return rows
+        .map((r) => PartnerSetting.fromJson({
+              'partnerId': r['partner_id'],
+              'slaDays': r['sla_days'],
+              'note': r['note'],
+            }))
+        .toList();
+  }
+
+  Future<void> savePartnerSetting(PartnerSetting s) async {
+    final db = await database;
+    await db.insert(
+      'partner_settings',
+      {
+        'partner_id': s.partnerId,
+        'sla_days': s.slaDays,
+        'note': s.note,
+      },
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  Future<void> deletePartnerSetting(String partnerId) async {
+    final db = await database;
+    await db.delete('partner_settings',
+        where: 'partner_id = ?', whereArgs: [partnerId]);
+  }
+
+  // ---------- ব্যাকআপ রেকর্ড (মেটাডেটা) ----------
+  Future<List<BackupRecord>> loadBackupRecords() async {
+    final db = await database;
+    final rows =
+        await db.query('backup_records', orderBy: 'created_at DESC');
+    return rows
+        .map((r) => BackupRecord.fromJson({
+              'id': r['id'],
+              'fileName': r['file_name'],
+              'createdAt': r['created_at'],
+              'sizeBytes': r['size_bytes'],
+              'recordCount': r['record_count'],
+              'formatVersion': r['format_version'],
+              'checksum': r['checksum'],
+            }))
+        .toList();
+  }
+
+  Future<void> saveBackupRecord(BackupRecord r) async {
+    final db = await database;
+    await db.insert(
+      'backup_records',
+      {
+        'id': r.id,
+        'file_name': r.fileName,
+        'created_at': r.createdAt.toIso8601String(),
+        'size_bytes': r.sizeBytes,
+        'record_count': r.recordCount,
+        'format_version': r.formatVersion,
+        'checksum': r.checksum,
+      },
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  Future<void> deleteBackupRecord(String id) async {
+    final db = await database;
+    await db.delete('backup_records', where: 'id = ?', whereArgs: [id]);
+  }
+
   // ---------- .db কপির আগে নিরাপদে বন্ধ করা ----------
   /// ব্যাকআপ স্ট্রিমকে .db ফাইল কপি করার আগে অবশ্যই এটি
   /// ডাকতে হবে: WAL চেকপয়েন্ট চালিয়ে ডাটাবেজ হ্যান্ডল বন্ধ
@@ -606,6 +1046,8 @@ class AppDatabase {
 
   // ---------- পুরো ডেটা: ব্যাকআপ / রিস্টোর ----------
   /// ব্যাকআপ ফাইলের জন্য সব টেবিলের ডেটা এক JSON-যোগ্য ম্যাপে।
+  /// backup_records বাদ — সেটি ব্যাকআপের মেটাডেটা, ব্যাকআপের
+  /// ডেটা নয়; রিস্টোরে সেটি বসালে লুপ তৈরি হতো।
   Future<Map<String, dynamic>> exportAll() async {
     final targets = await loadTargets();
     final incentives = await loadIncentives();
@@ -614,6 +1056,12 @@ class AppDatabase {
     final stockItems = await loadStockItems();
     final saleRecords = await loadSaleRecords();
     final customers = await loadCustomers();
+    final shops = await loadShops();
+    final staff = await loadStaff();
+    final retailers = await loadRetailers();
+    final policies = await loadPolicies();
+    final auditLog = await loadAuditLog(limit: 10000);
+    final partnerSettings = await loadPartnerSettings();
     return {
       'targets': targets.map((e) => e.toJson()).toList(),
       'incentives': incentives.map((e) => e.toJson()).toList(),
@@ -622,6 +1070,13 @@ class AppDatabase {
       'stockItems': stockItems.map((e) => e.toJson()).toList(),
       'sales': saleRecords.map((e) => e.toJson()).toList(),
       'customers': customers.map((e) => e.toJson()).toList(),
+      'shops': shops.map((e) => e.toJson()).toList(),
+      'staff': staff.map((e) => e.toJson()).toList(),
+      'retailers': retailers.map((e) => e.toJson()).toList(),
+      'policies': policies.map((e) => e.toJson()).toList(),
+      'auditLog': auditLog.map((e) => e.toJson()).toList(),
+      'partnerSettings':
+          partnerSettings.map((e) => e.toJson()).toList(),
     };
   }
 
@@ -633,6 +1088,12 @@ class AppDatabase {
     required List<StockItem> stockItems,
     required List<SaleRecord> salesRecords,
     required List<Customer> customers,
+    List<Shop> shops = const [],
+    List<StaffMember> staff = const [],
+    List<Retailer> retailers = const [],
+    List<Policy> policies = const [],
+    List<AuditLogEntry> auditLog = const [],
+    List<PartnerSetting> partnerSettings = const [],
   }) {
     // কিছু মুছে ফেলার আগেই সব যাচাই — নষ্ট ডেটা এলে
     // পুরোনো ডেটা অটুট থাকে, কিছুই মোছা হয় না।
@@ -679,6 +1140,37 @@ class AppDatabase {
         throw FormatException('ব্যাকআপে একই ফোন দুবার আছে: ${c.phone}।');
       }
     }
+    for (final s in shops) {
+      if (s.id.isEmpty) {
+        throw const FormatException('ব্যাকআপে id ছাড়া দোকান আছে।');
+      }
+    }
+    for (final s in staff) {
+      if (s.id.isEmpty) {
+        throw const FormatException('ব্যাকআপে id ছাড়া স্টাফ আছে।');
+      }
+    }
+    for (final r in retailers) {
+      if (r.id.isEmpty) {
+        throw const FormatException('ব্যাকআপে id ছাড়া রিটেইলার আছে।');
+      }
+    }
+    for (final p in policies) {
+      if (p.id.isEmpty) {
+        throw const FormatException('ব্যাকআপে id ছাড়া পলিসি আছে।');
+      }
+    }
+    for (final e in auditLog) {
+      if (e.id.isEmpty) {
+        throw const FormatException('ব্যাকআপে id ছাড়া অডিট লগ আছে।');
+      }
+    }
+    for (final s in partnerSettings) {
+      if (s.partnerId.isEmpty) {
+        throw const FormatException(
+            'ব্যাকআপে পার্টনার ছাড়া SLA সেটিং আছে।');
+      }
+    }
   }
 
   /// রিস্টোর: আগের সব ডেটা মুছে ব্যাকআপের ডেটা বসায়।
@@ -687,6 +1179,9 @@ class AppDatabase {
   /// আগেই throw হয়; তারপর মুছে + নতুন ডেটা বসানো হয়।
   /// ভেতরে save* মেথড ডাকা হয় না — সেগুলো নিজের db
   /// হ্যান্ডল ব্যবহার করে, transaction-এর বাইরে যেত।
+  /// backup_records রিস্টোর হয় না — সেটি এই ডিভাইসে তৈরি
+  /// ব্যাকআপগুলোর মেটাডেটা; ব্যাকআপ ফাইলে সেটি থাকলেও
+  /// উপেক্ষা করা হয় (লুপ এড়াতে)।
   Future<void> importAll({
     required List<BrandTarget> targets,
     required List<IncentiveRule> incentives,
@@ -695,6 +1190,12 @@ class AppDatabase {
     List<StockItem> stockItems = const [],
     List<SaleRecord> salesRecords = const [],
     List<Customer> customers = const [],
+    List<Shop> shops = const [],
+    List<StaffMember> staff = const [],
+    List<Retailer> retailers = const [],
+    List<Policy> policies = const [],
+    List<AuditLogEntry> auditLog = const [],
+    List<PartnerSetting> partnerSettings = const [],
   }) async {
     // ১) যাচাই — কিছু মোছার আগেই।
     _validateImport(
@@ -705,6 +1206,12 @@ class AppDatabase {
       stockItems: stockItems,
       salesRecords: salesRecords,
       customers: customers,
+      shops: shops,
+      staff: staff,
+      retailers: retailers,
+      policies: policies,
+      auditLog: auditLog,
+      partnerSettings: partnerSettings,
     );
     // খালি month থাকলে চলতি মাস ধরা হয় (পুরোনো ব্যাকআপের জন্য)।
     final month = _currentMonth();
@@ -723,6 +1230,14 @@ class AppDatabase {
       await txn.delete('stock_items');
       await txn.delete('sales');
       await txn.delete('customers');
+      await txn.delete('shops');
+      await txn.delete('staff');
+      await txn.delete('retailers');
+      await txn.delete('policies');
+      await txn.delete('audit_log');
+      await txn.delete('partner_settings');
+      // backup_records ইচ্ছা করে মোছা হয় না — রিস্টোরের
+      // বাইরে থাকে (উপরের ডক দেখুন)।
 
       for (final t in normTargets) {
         await txn.insert('brand_targets', {
@@ -743,6 +1258,7 @@ class AppDatabase {
           'amount_per_unit': r.amountPerUnit,
           'period': r.period,
           'policy_note': r.policyNote,
+          'document_path': r.documentPath,
         });
       }
       for (final c in claims) {
@@ -756,6 +1272,7 @@ class AppDatabase {
           'reference_no': c.referenceNo.isEmpty
               ? referenceNoForId(c.id)
               : c.referenceNo,
+          'document_path': c.documentPath,
         });
       }
       for (final s in sales) {
@@ -768,6 +1285,10 @@ class AppDatabase {
             'date': r.date.toIso8601String(),
             'bank_reference': r.bankReference,
             'note': r.note,
+            'fee_amount': r.feeAmount,
+            'fee_reason': r.feeReason,
+            'bank_matched': r.bankMatched ? 1 : 0,
+            'clawback': r.clawback ? 1 : 0,
           });
         }
       }
@@ -784,6 +1305,64 @@ class AppDatabase {
           'phone': c.phone,
           'nid': c.nid,
           'created_at': c.createdAt.toIso8601String(),
+        });
+      }
+      for (final s in shops) {
+        await txn.insert('shops', {
+          'id': s.id,
+          'name': s.name,
+          'brand_id': s.brandId,
+          'address': s.address,
+          'phone': s.phone,
+          'created_at': s.createdAt.toIso8601String(),
+        });
+      }
+      for (final s in staff) {
+        await txn.insert('staff', {
+          'id': s.id,
+          'name': s.name,
+          'phone': s.phone,
+          'shop_id': s.shopId,
+          'role': s.role,
+          'created_at': s.createdAt.toIso8601String(),
+        });
+      }
+      for (final r in retailers) {
+        await txn.insert('retailers', {
+          'id': r.id,
+          'name': r.name,
+          'phone': r.phone,
+          'shop': r.shop,
+          'area': r.area,
+          'created_at': r.createdAt.toIso8601String(),
+        });
+      }
+      for (final p in policies) {
+        await txn.insert('policies', {
+          'id': p.id,
+          'brand_id': p.brandId,
+          'title': p.title,
+          'body': p.body,
+          'effective_from': p.effectiveFrom?.toIso8601String(),
+          'created_at': p.createdAt.toIso8601String(),
+        });
+      }
+      for (final e in auditLog) {
+        await txn.insert('audit_log', {
+          'id': e.id,
+          'entity_type': e.entityType,
+          'entity_id': e.entityId,
+          'action': e.action,
+          'actor': e.actor,
+          'detail': e.detail,
+          'created_at': e.createdAt.toIso8601String(),
+        });
+      }
+      for (final s in partnerSettings) {
+        await txn.insert('partner_settings', {
+          'partner_id': s.partnerId,
+          'sla_days': s.slaDays,
+          'note': s.note,
         });
       }
     });
@@ -806,6 +1385,13 @@ class AppDatabase {
       'stockItems': await c('stock_items'),
       'sales': await c('sales'),
       'customers': await c('customers'),
+      'shops': await c('shops'),
+      'staff': await c('staff'),
+      'retailers': await c('retailers'),
+      'policies': await c('policies'),
+      'auditLog': await c('audit_log'),
+      'partnerSettings': await c('partner_settings'),
+      'backupRecords': await c('backup_records'),
     };
   }
 }

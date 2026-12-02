@@ -14,7 +14,8 @@ import '../../widgets/search_field.dart';
 /// এখানে ক্রেতা হাতে যোগ/সম্পাদনা করা যায় না; ক্রেতা
 /// তৈরি হয় বিক্রির সময় (কিস্তি বা নগদ)।
 /// প্রতিটি ক্রেতার বিক্রির সংখ্যা কিস্তি-বিক্রি ও নগদ
-/// বিক্রি — দুটো মিলিয়ে গোনা হয়।
+/// বিক্রি — দুটো মিলিয়ে গোনা হয়। একাধিক বিক্রি থাকলে
+/// ক্রেতাকে "রিপিট ক্রেতা" চিহ্ন দিয়ে দেখানো হয়।
 class CustomersScreen extends StatefulWidget {
   const CustomersScreen({super.key});
 
@@ -24,6 +25,7 @@ class CustomersScreen extends StatefulWidget {
 
 class _S extends State<CustomersScreen> {
   String _query = '';
+  bool _repeatOnly = false;
 
   String _normPhone(String phone) =>
       phone.replaceAll(RegExp(r'[\s\-()]'), '').trim();
@@ -51,8 +53,10 @@ class _S extends State<CustomersScreen> {
   @override
   Widget build(BuildContext context) {
     final p = context.watch<TrackerProvider>();
+    final repeatIds = p.repeatCustomers.map((c) => c.id).toSet();
     final list = p.customers
         .where((c) => matchesCustomerQuery(c.name, c.phone, _query))
+        .where((c) => !_repeatOnly || repeatIds.contains(c.id))
         .toList();
 
     return Scaffold(
@@ -63,6 +67,21 @@ class _S extends State<CustomersScreen> {
           SearchField(
             hintText: 'ক্রেতার নাম বা মোবাইল নম্বর দিয়ে খুঁজুন',
             onChanged: (v) => setState(() => _query = v),
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              FilterChip(
+                label: Text('রিপিট ক্রেতা (${repeatIds.length})'),
+                selected: _repeatOnly,
+                onSelected: (v) => setState(() => _repeatOnly = v),
+              ),
+              const SizedBox(width: 8),
+              Text(
+                'মোট ${p.customers.length} জন ক্রেতা',
+                style: const TextStyle(color: AppColors.textSecondary),
+              ),
+            ],
           ),
           const SizedBox(height: 12),
           if (p.customers.isEmpty)
@@ -87,21 +106,41 @@ class _S extends State<CustomersScreen> {
           else
             ...list.map((c) {
               final count = _saleCount(p, c);
+              final isRepeat = repeatIds.contains(c.id);
               return Card(
                 child: ListTile(
                   leading: CircleAvatar(
                     backgroundColor: AppColors.primarySoft,
                     child: Text(
-                      c.name.isEmpty
-                          ? '?'
-                          : c.name.trim()[0],
+                      c.name.isEmpty ? '?' : c.name.trim()[0],
                       style: const TextStyle(
                         color: AppColors.primaryDark,
                         fontWeight: FontWeight.w800,
                       ),
                     ),
                   ),
-                  title: Text(c.name),
+                  title: Row(
+                    children: [
+                      Expanded(child: Text(c.name)),
+                      if (isRepeat)
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 8, vertical: 2),
+                          decoration: BoxDecoration(
+                            color: AppColors.successSoft,
+                            borderRadius: BorderRadius.circular(20),
+                          ),
+                          child: const Text(
+                            'রিপিট ক্রেতা',
+                            style: TextStyle(
+                              color: AppColors.success,
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
                   subtitle: Text(
                       c.phone.isEmpty ? 'মোবাইল নম্বর নেই' : c.phone),
                   trailing: Text(
@@ -126,6 +165,9 @@ class _S extends State<CustomersScreen> {
 
 /// একজন ক্রেতার বিস্তারিত: পরিচয় ও তার সব বিক্রি
 /// (কিস্তি + নগদ) — নতুনেরটা আগে।
+/// নগদ বিক্রি customerId দিয়ে (salesForCustomer) ও
+/// নাম/ফোন মিলিয়ে — দুভাবেই খোঁজা হয়, যাতে পুরোনো
+/// (customerId ছাড়া) বিক্রিও বাদ না যায়।
 class CustomerDetailScreen extends StatelessWidget {
   final Customer customer;
   const CustomerDetailScreen({super.key, required this.customer});
@@ -152,12 +194,24 @@ class CustomerDetailScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = context.watch<TrackerProvider>();
+    final isRepeat = p.repeatCustomers.any((c) => c.id == customer.id);
     final emiSales = p.installmentSales
         .where((s) => _sameCustomer(s.customerName, s.customerPhone))
         .toList();
-    final cashSales = p.salesRecords
+    // customerId দিয়ে যুক্ত বিক্রি + নাম/ফোন মিলিয়ে পাওয়া
+    // বিক্রি — id দিয়ে ডুপ্লিকেট সরিয়ে একসঙ্গে।
+    final byId = p.salesForCustomer(customer.id);
+    final byNamePhone = p.salesRecords
         .where((s) => _sameCustomer(s.customerName, s.customerPhone))
         .toList();
+    final cashById = <String, SaleRecord>{};
+    for (final s in [...byId, ...byNamePhone]) {
+      cashById[s.id] = s;
+    }
+    final cashSales = cashById.values.toList()
+      ..sort((a, b) => b.saleDate.compareTo(a.saleDate));
+    final totalSpent = emiSales.fold<double>(0, (s, e) => s + e.totalPrice) +
+        cashSales.fold<double>(0, (s, e) => s + e.totalPrice);
 
     return Scaffold(
       appBar: AppBar(title: Text(customer.name)),
@@ -170,6 +224,14 @@ class CustomerDetailScreen extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  if (isRepeat)
+                    const Padding(
+                      padding: EdgeInsets.only(bottom: 8),
+                      child: Chip(
+                        label: Text('রিপিট ক্রেতা'),
+                        avatar: Icon(Icons.repeat, size: 16),
+                      ),
+                    ),
                   _row('মোবাইল',
                       customer.phone.isEmpty ? 'নেই' : customer.phone),
                   if (customer.nid.isNotEmpty)
@@ -178,6 +240,7 @@ class CustomerDetailScreen extends StatelessWidget {
                   _row('মোট বিক্রি',
                       '${emiSales.length + cashSales.length}টি '
                       '(কিস্তি ${emiSales.length}টি, নগদ ${cashSales.length}টি)'),
+                  _row('মোট কেনাকাটা', Fmt.taka(totalSpent)),
                 ],
               ),
             ),
@@ -192,8 +255,7 @@ class CustomerDetailScreen extends StatelessWidget {
           else
             ...emiSales.map((s) => Card(
                   child: ListTile(
-                    title: Text(
-                        '${_brandName(s.brandId)} • ${s.model}'),
+                    title: Text('${_brandName(s.brandId)} • ${s.model}'),
                     subtitle: Text(
                       '${Fmt.date(s.saleDate)} • ${s.status().labelBn}'
                       '${s.imei.isNotEmpty ? '\nIMEI: ${s.imei}' : ''}',
@@ -214,9 +276,12 @@ class CustomerDetailScreen extends StatelessWidget {
           else
             ...cashSales.map((s) => Card(
                   child: ListTile(
-                    title: Text(
-                        '${_brandName(s.brandId)} • ${s.model}'),
-                    subtitle: Text(Fmt.date(s.saleDate)),
+                    title: Text('${_brandName(s.brandId)} • ${s.model}'),
+                    subtitle: Text(
+                      '${Fmt.date(s.saleDate)}'
+                      '${s.imei.isNotEmpty ? '\nIMEI: ${s.imei}' : ''}',
+                    ),
+                    isThreeLine: s.imei.isNotEmpty,
                     trailing: Text(Fmt.taka(s.totalPrice),
                         style: const TextStyle(
                             fontWeight: FontWeight.w700)),

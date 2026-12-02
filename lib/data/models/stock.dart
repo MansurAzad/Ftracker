@@ -136,6 +136,8 @@ class StockItem {
 /// কিস্তি হলে installmentSaleId দিয়ে কিস্তি-বিক্রির সঙ্গে যুক্ত হয়;
 /// ক্রেতার কিস্তি আদায় করা ফাইন্যান্স কোম্পানির দায়িত্ব — এই
 /// অ্যাপ তা ট্র্যাক করে না।
+/// shopId/staffId/retailerId/customerId: দোকান/স্টাফ/রিটেইলার/
+/// কাস্টমার টেবিলের সঙ্গে যুক্তি — না থাকলে '' (পুরোনো সারিতে '')।
 class SaleRecord {
   final String id;
   final String brandId;
@@ -151,6 +153,10 @@ class SaleRecord {
   final String installmentSaleId;
   final String stockItemId;
   final String note;
+  final String shopId;
+  final String staffId;
+  final String retailerId;
+  final String customerId;
 
   const SaleRecord({
     required this.id,
@@ -167,6 +173,10 @@ class SaleRecord {
     this.installmentSaleId = '',
     this.stockItemId = '',
     this.note = '',
+    this.shopId = '',
+    this.staffId = '',
+    this.retailerId = '',
+    this.customerId = '',
   });
 
   /// বিক্রির মাস ('yyyy-MM') — টার্গেটের অর্জন হিসাবের জন্য।
@@ -191,6 +201,10 @@ class SaleRecord {
     String? installmentSaleId,
     String? stockItemId,
     String? note,
+    String? shopId,
+    String? staffId,
+    String? retailerId,
+    String? customerId,
   }) =>
       SaleRecord(
         id: id,
@@ -207,6 +221,10 @@ class SaleRecord {
         installmentSaleId: installmentSaleId ?? this.installmentSaleId,
         stockItemId: stockItemId ?? this.stockItemId,
         note: note ?? this.note,
+        shopId: shopId ?? this.shopId,
+        staffId: staffId ?? this.staffId,
+        retailerId: retailerId ?? this.retailerId,
+        customerId: customerId ?? this.customerId,
       );
 
   Map<String, dynamic> toJson() => {
@@ -224,6 +242,10 @@ class SaleRecord {
         'installmentSaleId': installmentSaleId,
         'stockItemId': stockItemId,
         'note': note,
+        'shopId': shopId,
+        'staffId': staffId,
+        'retailerId': retailerId,
+        'customerId': customerId,
       };
 
   factory SaleRecord.fromJson(Map<String, dynamic> j) => SaleRecord(
@@ -241,6 +263,10 @@ class SaleRecord {
         installmentSaleId: _s(j['installmentSaleId']),
         stockItemId: _s(j['stockItemId']),
         note: _s(j['note']),
+        shopId: _s(j['shopId']),
+        staffId: _s(j['staffId']),
+        retailerId: _s(j['retailerId']),
+        customerId: _s(j['customerId']),
       );
 }
 

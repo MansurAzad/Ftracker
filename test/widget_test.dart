@@ -5,6 +5,7 @@ import 'package:firoza_incentive_tracker/data/providers/tracker_provider.dart';
 import 'package:firoza_incentive_tracker/data/models/installment_sale.dart';
 import 'package:firoza_incentive_tracker/data/models/incentive.dart';
 import 'package:firoza_incentive_tracker/data/backup/backup_service.dart';
+import 'package:firoza_incentive_tracker/core/utils/formatters.dart';
 
 void main() {
   testWidgets('App loads with dashboard and EMI tab', (t) async {
@@ -79,7 +80,6 @@ void main() {
     expect(sale.status(DateTime(2026, 12, 11)),
         SettlementStatus.overdue);
   });
-}
 
   test('Backup JSON round-trip and validation', () {
     final data = <String, dynamic>{
@@ -130,3 +130,21 @@ void main() {
             {'app': BackupService.appId, 'backupFormatVersion': 99}),
         isNotNull);
   });
+
+  test('BDT amounts use Bangladeshi (3-digit) grouping', () {
+    // ভারতীয় লাখ গ্রুপিং (19,35,450) নয়, বাংলাদেশি গ্রুপিং।
+    expect(Fmt.taka(1935450), '৳ 1,935,450');
+    expect(Fmt.taka(25000), '৳ 25,000');
+    expect(Fmt.qty(1935450), '1,935,450');
+    expect(Fmt.qty(100), '100');
+    expect(Fmt.percent(12.5), '12.5%');
+  });
+
+  test('Dates render with Bengali month names', () {
+    expect(Fmt.date(DateTime(2026, 12, 1)), '01 ডিসে 2026');
+    expect(Fmt.date(DateTime(2026, 1, 5)), '05 জানু 2026');
+    expect(Fmt.daysLabel(0), 'আজ');
+    expect(Fmt.daysLabel(-3), '3 দিন বাকি');
+    expect(Fmt.daysLabel(5), '5 দিন পেরিয়ে গেছে');
+  });
+}

@@ -2,14 +2,14 @@
 //   provider.stockItems (List<StockItem>)
 //   provider.installmentSales (List<InstallmentSale>) — IMEI ডুপ্লিকেট যাচাই
 //   provider.addStockItem(StockItem)
-import 'dart:math';
-
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/constants/brands.dart';
 import '../../core/utils/formatters.dart';
+import '../../core/utils/ids.dart';
 import '../../core/utils/imei.dart';
+import '../../core/utils/validators.dart';
 import '../../data/models/stock.dart';
 import '../../data/providers/tracker_provider.dart';
 
@@ -72,23 +72,18 @@ class _S extends State<AddStockScreen> {
       return;
     }
     // কেনা দাম: খালি বা ভুল লেখা হলে ০ ধরে সেভ করা হয় না।
-    final costText = cost.text.trim();
-    if (costText.isEmpty) {
-      setState(() => error = 'কেনা দাম লিখুন (০ হলেও ০ লিখুন)');
+    final costErr = requireNonNegativeAmount(cost.text,
+        emptyMessage: 'কেনা দাম লিখুন (০ হলেও ০ লিখুন)',
+        invalidMessage: 'কেনা দামে শুধু সংখ্যা লিখুন',
+        negativeMessage: 'কেনা দাম ঋণাত্মক হতে পারে না');
+    if (costErr != null) {
+      setState(() => error = costErr);
       return;
     }
-    final costValue = double.tryParse(costText);
-    if (costValue == null) {
-      setState(() => error = 'কেনা দামে শুধু সংখ্যা লিখুন');
-      return;
-    }
-    if (costValue < 0) {
-      setState(() => error = 'কেনা দাম ঋণাত্মক হতে পারে না');
-      return;
-    }
+    final costValue = parseAmount(cost.text)!;
 
     final item = StockItem(
-      id: '${DateTime.now().microsecondsSinceEpoch}-${Random().nextInt(999999)}',
+      id: newId(),
       brandId: brandId,
       model: model.text.trim(),
       imei: imeiValue,

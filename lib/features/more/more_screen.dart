@@ -1,10 +1,16 @@
 import 'package:flutter/material.dart';
 
 import '../../core/theme/app_theme.dart';
+import '../audit/audit_log_screen.dart';
+import '../backup/backup_management_screen.dart';
 import '../claims/claims_screen.dart';
 import '../customers/customers_screen.dart';
+import '../directory/retailers_screen.dart';
+import '../directory/shops_screen.dart';
+import '../directory/staff_screen.dart';
 import '../incentives/incentives_screen.dart';
 import '../installments/partners_screen.dart';
+import '../policies/policies_screen.dart';
 import '../reports/reports_screen.dart';
 import '../sales/sales_screen.dart';
 import '../settings/settings_screen.dart';
@@ -75,12 +81,60 @@ class MoreScreen extends StatelessWidget {
         page: const CustomersScreen(),
       ),
       _MoreItem(
+        icon: Icons.store_outlined,
+        color: AppColors.primary,
+        soft: AppColors.primarySoft,
+        title: 'দোকান',
+        subtitle: 'ব্র্যান্ড শপের তালিকা — প্রতিটি দোকান একটি ব্র্যান্ডের সঙ্গে যুক্ত',
+        page: const ShopsScreen(),
+      ),
+      _MoreItem(
+        icon: Icons.badge_outlined,
+        color: AppColors.warning,
+        soft: AppColors.warningSoft,
+        title: 'স্টাফ',
+        subtitle: 'দোকানের স্টাফ — নাম, পদবি ও কোন দোকানে কাজ করেন',
+        page: const StaffScreen(),
+      ),
+      _MoreItem(
+        icon: Icons.storefront_outlined,
+        color: AppColors.success,
+        soft: AppColors.successSoft,
+        title: 'রিটেইলার',
+        subtitle: 'খুচরা বিক্রেতাদের তালিকা — রিটেইলার-চ্যানেলের হিসাবের জন্য',
+        page: const RetailersScreen(),
+      ),
+      _MoreItem(
+        icon: Icons.policy_outlined,
+        color: AppColors.info,
+        soft: AppColors.infoSoft,
+        title: 'পলিসি',
+        subtitle: 'ব্র্যান্ডের পলিসি — শিরোনাম, লেখা ও কার্যকরের তারিখ',
+        page: const PoliciesScreen(),
+      ),
+      _MoreItem(
         icon: Icons.backup_outlined,
         color: AppColors.primaryDark,
         soft: AppColors.primarySoft,
         title: 'ডেটা ও ব্যাকআপ',
         subtitle: 'একটিমাত্র ডাটাবেজ — এক ট্যাপে ব্যাকআপ, ডাউনলোড ও রিস্টোর',
         page: const SettingsScreen(),
+      ),
+      _MoreItem(
+        icon: Icons.history_outlined,
+        color: AppColors.info,
+        soft: AppColors.infoSoft,
+        title: 'অডিট লগ',
+        subtitle: 'কে, কখন, কোন রেকর্ডে কী করলো — তৈরি, বদল ও মোছার হিসাব',
+        page: const AuditLogScreen(),
+      ),
+      _MoreItem(
+        icon: Icons.folder_copy_outlined,
+        color: AppColors.primaryDark,
+        soft: AppColors.primarySoft,
+        title: 'ব্যাকআপ ব্যবস্থাপনা',
+        subtitle: 'ব্যাকআপের তালিকা, checksum যাচাই, পুরোনো রেকর্ড মোছা ও রিস্টোর',
+        page: const BackupManagementScreen(),
       ),
     ];
     return Scaffold(

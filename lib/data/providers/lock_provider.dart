@@ -34,6 +34,11 @@ class LockProvider extends ChangeNotifier {
   static const String _hashKey = 'app_pin_hash';
   static const String _saltKey = 'app_pin_salt';
 
+  /// অ্যাপ কতক্ষণ ব্যাকগ্রাউন্ডে থাকলে ফিরে এসে আবার পিন
+  /// লাগবে — app.dart-এর lifecycle observer এই মান ব্যবহার
+  /// করে (৫ মিনিট)।
+  static const Duration autoLockTimeout = Duration(minutes: 5);
+
   /// PIN সেট করা আছে কি না।
   bool pinSet = false;
 

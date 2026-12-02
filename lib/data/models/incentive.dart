@@ -31,20 +31,24 @@ class BrandTarget {
 }
 class IncentiveRule {
   final String id, brandId, title, policyNote; final IncentiveType type; final double amountPerUnit; final String period;
-  const IncentiveRule({required this.id, required this.brandId, required this.title, required this.type, this.amountPerUnit=0, this.period='', this.policyNote=''});
+  /// নিয়মের সাপোর্টিং ডকুমেন্টের পথ (যেমন ছবি/PDF) — না থাকলে ''।
+  final String documentPath;
+  const IncentiveRule({required this.id, required this.brandId, required this.title, required this.type, this.amountPerUnit=0, this.period='', this.policyNote='', this.documentPath=''});
   /// একটি নিয়মে [qty] পিস অর্জনে মোট অর্জিত ইনসেনটিভ।
   double earnedForQty(int qty) => amountPerUnit * qty;
-  Map<String, dynamic> toJson() => {'id': id, 'brandId': brandId, 'title': title, 'type': type.name, 'amountPerUnit': amountPerUnit, 'period': period, 'policyNote': policyNote};
-  factory IncentiveRule.fromJson(Map<String, dynamic> j) => IncentiveRule(id: j['id'] as String, brandId: j['brandId'] as String, title: (j['title'] ?? '') as String, type: IncentiveType.values.firstWhere((e) => e.name == j['type'], orElse: () => IncentiveType.retailer), amountPerUnit: ((j['amountPerUnit'] ?? 0) as num).toDouble(), period: (j['period'] ?? '') as String, policyNote: (j['policyNote'] ?? '') as String);
+  Map<String, dynamic> toJson() => {'id': id, 'brandId': brandId, 'title': title, 'type': type.name, 'amountPerUnit': amountPerUnit, 'period': period, 'policyNote': policyNote, 'documentPath': documentPath};
+  factory IncentiveRule.fromJson(Map<String, dynamic> j) => IncentiveRule(id: j['id'] as String, brandId: j['brandId'] as String, title: (j['title'] ?? '') as String, type: IncentiveType.values.firstWhere((e) => e.name == j['type'], orElse: () => IncentiveType.retailer), amountPerUnit: ((j['amountPerUnit'] ?? 0) as num).toDouble(), period: (j['period'] ?? '') as String, policyNote: (j['policyNote'] ?? '') as String, documentPath: (j['documentPath'] ?? '') as String);
 }
 class Claim {
   final String id, brandId, title; final double amount; final ClaimStatus status; final DateTime date;
   /// ক্লেইমের রেফারেন্স নম্বর, যেমন 'FZ-AB12CD34'। পুরোনো (v1)
   /// ব্যাকআপে না থাকলে '' হয়; নতুন ক্লেইমে provider তৈরি করে দেয়।
   final String referenceNo;
-  const Claim({required this.id, required this.brandId, required this.title, required this.amount, required this.status, required this.date, this.referenceNo=''});
-  Claim copyWith({ClaimStatus? status, String? referenceNo, String? title, double? amount, DateTime? date, String? brandId}) => Claim(id:id,brandId:brandId??this.brandId,title:title??this.title,amount:amount??this.amount,status:status??this.status,date:date??this.date,referenceNo:referenceNo??this.referenceNo);
-  Map<String, dynamic> toJson() => {'id': id, 'brandId': brandId, 'title': title, 'amount': amount, 'status': status.name, 'date': date.toIso8601String(), 'referenceNo': referenceNo};
+  /// ক্লেইমের সাপোর্টিং ডকুমেন্টের পথ (যেমন ছবি/PDF) — না থাকলে ''।
+  final String documentPath;
+  const Claim({required this.id, required this.brandId, required this.title, required this.amount, required this.status, required this.date, this.referenceNo='', this.documentPath=''});
+  Claim copyWith({ClaimStatus? status, String? referenceNo, String? title, double? amount, DateTime? date, String? brandId, String? documentPath}) => Claim(id:id,brandId:brandId??this.brandId,title:title??this.title,amount:amount??this.amount,status:status??this.status,date:date??this.date,referenceNo:referenceNo??this.referenceNo,documentPath:documentPath??this.documentPath);
+  Map<String, dynamic> toJson() => {'id': id, 'brandId': brandId, 'title': title, 'amount': amount, 'status': status.name, 'date': date.toIso8601String(), 'referenceNo': referenceNo, 'documentPath': documentPath};
   factory Claim.fromJson(Map<String, dynamic> j) => Claim(
         id: j['id'] as String,
         brandId: (j['brandId'] ?? '') as String,
@@ -53,5 +57,6 @@ class Claim {
         status: ClaimStatus.values.firstWhere((e) => e.name == j['status'], orElse: () => ClaimStatus.pending),
         date: j['date'] == null ? DateTime.now() : (DateTime.tryParse(j['date'].toString()) ?? DateTime.now()),
         referenceNo: (j['referenceNo'] ?? '') as String,
+        documentPath: (j['documentPath'] ?? '') as String,
       );
 }

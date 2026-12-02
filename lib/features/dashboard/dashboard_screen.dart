@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:fl_chart/fl_chart.dart';
 import '../../data/models/incentive.dart';
 import '../../data/providers/tracker_provider.dart';
 import '../../core/utils/formatters.dart';
@@ -10,14 +11,128 @@ import '../../widgets/brand_card.dart';
 import '../settings/settings_screen.dart';
 import '../brands/brand_detail_screen.dart';
 
-class DashboardScreen extends StatelessWidget {
+/// ড্যাশবোর্ড — মাসের হিসাব, কিস্তি সেটেলমেন্ট, ব্র্যান্ড
+/// অনুযায়ী অগ্রগতি। উপরে সময়কাল বাছাই করা যায়: এই মাস,
+/// গত মাস, বা কাস্টম মাসের পরিসর। নিচে টার্গেট বনাম
+/// অর্জনের চার্ট আছে — পিস ও টাকা, দুটোই।
+class DashboardScreen extends StatefulWidget {
   const DashboardScreen({super.key});
+
+  @override
+  State<DashboardScreen> createState() => _S();
+}
+
+class _S extends State<DashboardScreen> {
+  /// 0 = এই মাস, 1 = গত মাস, 2 = কাস্টম পরিসর।
+  int _periodMode = 0;
+
+  /// কাস্টম পরিসরের শুরুর ও শেষের মাস ('yyyy-MM')।
+  String? _rangeStartMonth;
+  String? _rangeEndMonth;
+
+  @override
+  void initState() {
+    super.initState();
+    final current = TrackerProvider.currentMonth();
+    _rangeStartMonth = TrackerProvider.addMonths(current, -1);
+    _rangeEndMonth = current;
+  }
+
+  /// পরিসরের ভেতরের মাসগুলো ('yyyy-MM', পুরোনো → নতুন)।
+  List<String> _monthsInRange(String start, String end) {
+    final months = <String>[start];
+    var m = start;
+    while (m != end && months.length < 60) {
+      m = TrackerProvider.addMonths(m, 1);
+      months.add(m);
+    }
+    return months;
+  }
+
+  void _setPeriodMode(int mode, TrackerProvider p) {
+    setState(() => _periodMode = mode);
+    if (mode == 0) {
+      p.selectMonth(TrackerProvider.currentMonth());
+    } else if (mode == 1) {
+      p.selectMonth(
+          TrackerProvider.addMonths(TrackerProvider.currentMonth(), -1));
+    }
+    // কাস্টম পরিসরে provider-এর নির্বাচিত মাস বদলানো হয় না —
+    // নিচের হিসাব পরিসরের মাসগুলো যোগ করে বের করা হয়।
+  }
 
   @override
   Widget build(BuildContext context) {
     final p = context.watch<TrackerProvider>();
     final month = p.selectedMonth;
     final months = p.availableMonths;
+    final isCustom = _periodMode == 2;
+
+    // ---- এই সময়কালের ব্র্যান্ডভিত্তিক টার্গেট ----
+    // মাসিক: নির্বাচিত মাসের সারি। কাস্টম: পরিসরের সব মাসের যোগফল।
+    List<BrandTarget> periodTargets;
+    double earned;
+    int periodTargetQty, periodAchievedQty;
+    String periodLabel;
+    if (!isCustom) {
+      periodTargets = kBrands
+          .map((b) =>
+              p.targetFor(b.id, month) ??
+              BrandTarget(brandId: b.id, month: month))
+          .toList();
+      earned = p.totalIncentiveEarned;
+      periodTargetQty = p.totalTargetQty;
+      periodAchievedQty = p.totalAchievedQty;
+      periodLabel = TrackerProvider.monthLabel(month);
+    } else {
+      final start = _rangeStartMonth ?? month;
+      final end = _rangeEndMonth ?? month;
+      final rangeMonths = _monthsInRange(start, end);
+      periodTargets = kBrands.map((b) {
+        var tq = 0, aq = 0;
+        var ta = 0.0, aa = 0.0;
+        for (final m in rangeMonths) {
+          final t = p.targetFor(b.id, m);
+          if (t == null) continue;
+          tq += t.targetQty;
+          aq += t.achievedQty;
+          ta += t.targetAmount;
+          aa += t.achievedAmount;
+        }
+        return BrandTarget(
+          brandId: b.id,
+          month: rangeMonths.length == 1
+              ? rangeMonths.first
+              : '${rangeMonths.first} – ${rangeMonths.last}',
+          targetQty: tq,
+          achievedQty: aq,
+          targetAmount: ta,
+          achievedAmount: aa,
+        );
+      }).toList();
+      periodTargetQty =
+          periodTargets.fold(0, (s, t) => s + t.targetQty);
+      periodAchievedQty =
+          periodTargets.fold(0, (s, t) => s + t.achievedQty);
+      earned = 0;
+      for (final m in rangeMonths) {
+        earned += p.earnedIncentiveForMonth(m);
+      }
+      periodLabel =
+          '${TrackerProvider.monthLabel(start)} – ${TrackerProvider.monthLabel(end)}';
+    }
+
+    double chartMax(Iterable<double> values) {
+      var m = values.fold<double>(0, (a, b) => a > b ? a : b);
+      if (m < 1) m = 1;
+      return m * 1.2;
+    }
+
+    final maxQty = chartMax(periodTargets
+        .expand((t) => [t.targetQty.toDouble(), t.achievedQty.toDouble()]));
+    final maxAmount = chartMax(periodTargets
+        .expand((t) => [t.targetAmount, t.achievedAmount]));
+
     return Scaffold(
       appBar: AppBar(
         actions: [
@@ -60,6 +175,95 @@ class DashboardScreen extends StatelessWidget {
             ),
           if (!p.databaseAvailable || p.lastDatabaseError != null)
             const SizedBox(height: 12),
+          // ---- সময়কাল নির্বাচন ----
+          SegmentedButton<int>(
+            segments: const [
+              ButtonSegment<int>(
+                  value: 0,
+                  label: Text('এই মাস'),
+                  icon: Icon(Icons.calendar_month_outlined)),
+              ButtonSegment<int>(
+                  value: 1,
+                  label: Text('গত মাস'),
+                  icon: Icon(Icons.history_outlined)),
+              ButtonSegment<int>(
+                  value: 2,
+                  label: Text('কাস্টম পরিসর'),
+                  icon: Icon(Icons.date_range_outlined)),
+            ],
+            selected: {_periodMode},
+            onSelectionChanged: (s) => _setPeriodMode(s.first, p),
+          ),
+          const SizedBox(height: 12),
+          // ---- কাস্টম পরিসরের মাস বাছাই ----
+          if (isCustom)
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: DropdownButtonFormField<String>(
+                        value: months.contains(_rangeStartMonth)
+                            ? _rangeStartMonth
+                            : null,
+                        decoration: const InputDecoration(
+                          labelText: 'শুরুর মাস',
+                          border: OutlineInputBorder(),
+                        ),
+                        items: months
+                            .map((m) => DropdownMenuItem(
+                                  value: m,
+                                  child: Text(
+                                      TrackerProvider.monthLabel(m)),
+                                ))
+                            .toList(),
+                        onChanged: (m) {
+                          if (m == null) return;
+                          setState(() {
+                            _rangeStartMonth = m;
+                            if (_rangeEndMonth != null &&
+                                _rangeEndMonth!.compareTo(m) < 0) {
+                              _rangeEndMonth = m;
+                            }
+                          });
+                        },
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: DropdownButtonFormField<String>(
+                        value: months.contains(_rangeEndMonth)
+                            ? _rangeEndMonth
+                            : null,
+                        decoration: const InputDecoration(
+                          labelText: 'শেষের মাস',
+                          border: OutlineInputBorder(),
+                        ),
+                        items: months
+                            .map((m) => DropdownMenuItem(
+                                  value: m,
+                                  child: Text(
+                                      TrackerProvider.monthLabel(m)),
+                                ))
+                            .toList(),
+                        onChanged: (m) {
+                          if (m == null) return;
+                          setState(() {
+                            _rangeEndMonth = m;
+                            if (_rangeStartMonth != null &&
+                                _rangeStartMonth!.compareTo(m) > 0) {
+                              _rangeStartMonth = m;
+                            }
+                          });
+                        },
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          if (isCustom) const SizedBox(height: 12),
           // ---- মাস নির্বাচন ----
           Card(
             child: Padding(
@@ -110,7 +314,7 @@ class DashboardScreen extends StatelessWidget {
           ),
           const SizedBox(height: 12),
           Text(
-            '${TrackerProvider.monthLabel(month)}-এর হিসাব',
+            '$periodLabel-এর হিসাব',
             style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
           ),
           const SizedBox(height: 10),
@@ -124,19 +328,19 @@ class DashboardScreen extends StatelessWidget {
             children: [
               StatCard(
                   title: 'মোট টার্গেট (পিস)',
-                  value: Fmt.qty(p.totalTargetQty),
+                  value: Fmt.qty(periodTargetQty),
                   icon: Icons.flag_outlined,
                   color: AppColors.primary),
               StatCard(
                   title: 'মোট অর্জন (পিস)',
-                  value: Fmt.qty(p.totalAchievedQty),
+                  value: Fmt.qty(periodAchievedQty),
                   icon: Icons.check_circle_outline,
                   color: AppColors.success),
               StatCard(
                   // হিসাব-করা অর্জিত ইনসেনটিভ (নিয়ম × অর্জন) —
                   // ক্লেইমের যোগফল নয়।
                   title: 'অর্জিত ইনসেনটিভ (হিসাব করা)',
-                  value: Fmt.taka(p.totalIncentiveEarned),
+                  value: Fmt.taka(earned),
                   icon: Icons.payments_outlined,
                   color: AppColors.warning),
               StatCard(
@@ -146,6 +350,104 @@ class DashboardScreen extends StatelessWidget {
                   color: AppColors.danger),
             ],
           ),
+          const SizedBox(height: 20),
+          Text('টার্গেট বনাম অর্জন (পিস) — $periodLabel',
+              style:
+                  const TextStyle(fontSize: 17, fontWeight: FontWeight.w800)),
+          const SizedBox(height: 16),
+          SizedBox(
+            height: 240,
+            child: BarChart(
+              BarChartData(
+                maxY: maxQty,
+                barGroups: List.generate(kBrands.length, (i) {
+                  final t = periodTargets[i];
+                  return BarChartGroupData(x: i, barRods: [
+                    BarChartRodData(
+                        toY: t.targetQty.toDouble(),
+                        color: AppColors.border,
+                        width: 10),
+                    BarChartRodData(
+                        toY: t.achievedQty.toDouble(),
+                        color: kBrands[i].color,
+                        width: 10),
+                  ]);
+                }),
+                titlesData: FlTitlesData(
+                  bottomTitles: AxisTitles(
+                    sideTitles: SideTitles(
+                      showTitles: true,
+                      getTitlesWidget: (v, _) => Padding(
+                        padding: const EdgeInsets.only(top: 6),
+                        child: Text(kBrands[v.toInt()].name,
+                            style: const TextStyle(fontSize: 9)),
+                      ),
+                    ),
+                  ),
+                  leftTitles: const AxisTitles(
+                      sideTitles: SideTitles(showTitles: false)),
+                  topTitles: const AxisTitles(
+                      sideTitles: SideTitles(showTitles: false)),
+                  rightTitles: const AxisTitles(
+                      sideTitles: SideTitles(showTitles: false)),
+                ),
+                gridData: const FlGridData(show: false),
+                borderData: FlBorderData(show: false),
+              ),
+            ),
+          ),
+          const SizedBox(height: 8),
+          const Text('ধূসর = টার্গেট, রঙিন = অর্জন',
+              style: TextStyle(color: AppColors.textSecondary)),
+          const SizedBox(height: 20),
+          Text('টার্গেট বনাম অর্জন (টাকা) — $periodLabel',
+              style:
+                  const TextStyle(fontSize: 17, fontWeight: FontWeight.w800)),
+          const SizedBox(height: 16),
+          SizedBox(
+            height: 240,
+            child: BarChart(
+              BarChartData(
+                maxY: maxAmount,
+                barGroups: List.generate(kBrands.length, (i) {
+                  final t = periodTargets[i];
+                  return BarChartGroupData(x: i, barRods: [
+                    BarChartRodData(
+                        toY: t.targetAmount,
+                        color: AppColors.border,
+                        width: 10),
+                    BarChartRodData(
+                        toY: t.achievedAmount,
+                        color: kBrands[i].color,
+                        width: 10),
+                  ]);
+                }),
+                titlesData: FlTitlesData(
+                  bottomTitles: AxisTitles(
+                    sideTitles: SideTitles(
+                      showTitles: true,
+                      getTitlesWidget: (v, _) => Padding(
+                        padding: const EdgeInsets.only(top: 6),
+                        child: Text(kBrands[v.toInt()].name,
+                            style: const TextStyle(fontSize: 9)),
+                      ),
+                    ),
+                  ),
+                  leftTitles: const AxisTitles(
+                      sideTitles: SideTitles(showTitles: false)),
+                  topTitles: const AxisTitles(
+                      sideTitles: SideTitles(showTitles: false)),
+                  rightTitles: const AxisTitles(
+                      sideTitles: SideTitles(showTitles: false)),
+                ),
+                gridData: const FlGridData(show: false),
+                borderData: FlBorderData(show: false),
+              ),
+            ),
+          ),
+          const SizedBox(height: 8),
+          const Text('ধূসর = টার্গেট টাকা, রঙিন = অর্জিত টাকা',
+              style: TextStyle(color: AppColors.textSecondary)),
           const SizedBox(height: 20),
           const Text('কিস্তি বিক্রি (EMI) — পার্টনার সেটেলমেন্ট',
               style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800)),

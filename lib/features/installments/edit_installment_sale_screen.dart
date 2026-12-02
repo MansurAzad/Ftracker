@@ -10,6 +10,7 @@ import '../../core/constants/finance_partners.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/utils/formatters.dart';
 import '../../core/utils/imei.dart';
+import '../../core/utils/validators.dart';
 import '../../data/models/installment_sale.dart';
 import '../../data/providers/tracker_provider.dart';
 
@@ -101,10 +102,13 @@ class _S extends State<EditInstallmentSaleScreen> {
     super.dispose();
   }
 
-  double get _cash => double.tryParse(cashPrice.text) ?? 0;
-  double get _emi => double.tryParse(emiPrice.text) ?? 0;
+  // লাইভ হিসাবের পূর্বরূপ — এখানে ভুল লেখা ০ হিসেবে দেখানো
+  // হয় শুধু দেখার জন্য; সেভের সময় _save()-এ parseAmount
+  // দিয়ে কঠোর যাচাই হয়, তাই ভুল লেখা ০ ধরে সেভ হয় না।
+  double get _cash => parseAmount(cashPrice.text) ?? 0;
+  double get _emi => parseAmount(emiPrice.text) ?? 0;
   double get _total => _emi > 0 ? _emi : _cash;
-  double get _down => double.tryParse(downPayment.text) ?? 0;
+  double get _down => parseAmount(downPayment.text) ?? 0;
   double get _due => (_total - _down).clamp(0, 1e12);
 
   void _onBrandChanged(String v) {
@@ -147,11 +151,40 @@ class _S extends State<EditInstallmentSaleScreen> {
       setState(() => error = 'মোবাইলের মডেল লিখুন');
       return;
     }
+    // ফোন ঐচ্ছিক, তবে লেখা থাকলে বৈধ বাংলাদেশি নম্বর হতেই
+    // হবে; +880 রূপ লিখলে 01 রূপে নরমালাইজ করে সেভ হয়।
+    final phoneErr = validatePhone(customerPhone.text);
+    if (phoneErr != null) {
+      setState(() => error = phoneErr);
+      return;
+    }
+    final phone = normalizePhone(customerPhone.text) ?? '';
+    // দাম: অক্ষর লেখা থাকলে তা ০ ধরে সেভ করা হয় না —
+    // নগদ/কিস্তির দাম বা ডাউন পেমেন্টে শুধু সংখ্যা চলবে।
+    if (cashPrice.text.trim().isNotEmpty &&
+        parseAmount(cashPrice.text) == null) {
+      setState(() => error = 'নগদ দামে শুধু সংখ্যা লিখুন');
+      return;
+    }
+    if (emiPrice.text.trim().isNotEmpty &&
+        parseAmount(emiPrice.text) == null) {
+      setState(() => error = 'কিস্তির দামে শুধু সংখ্যা লিখুন');
+      return;
+    }
+    if (downPayment.text.trim().isNotEmpty &&
+        parseAmount(downPayment.text) == null) {
+      setState(() => error = 'ডাউন পেমেন্টে শুধু সংখ্যা লিখুন');
+      return;
+    }
     if (_total <= 0) {
       setState(() => error = 'মোবাইলের দাম লিখুন');
       return;
     }
-    if (_down < 0 || _down > _total) {
+    if (_down < 0) {
+      setState(() => error = 'ডাউন পেমেন্ট ঋণাত্মক হতে পারে না');
+      return;
+    }
+    if (_down > _total) {
       setState(
           () => error = 'ডাউন পেমেন্ট মোট দামের বেশি হতে পারে না');
       return;
@@ -195,7 +228,7 @@ class _S extends State<EditInstallmentSaleScreen> {
       partnerId: partnerId,
       customPartnerName: customPartner.text.trim(),
       customerName: customerName.text.trim(),
-      customerPhone: customerPhone.text.trim(),
+      customerPhone: phone,
       model: model.text.trim(),
       imei: imeiValue,
       saleDate: saleDate,

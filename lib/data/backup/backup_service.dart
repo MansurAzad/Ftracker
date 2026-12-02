@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:intl/intl.dart';
 import 'package:path/path.dart' as p;
@@ -15,9 +16,23 @@ import '../database/app_database.dart';
 /// ২. ডাটাবেজ ফাইলের (.db) হুবহু কপি — অতিরিক্ত সুরক্ষা হিসেবে।
 /// দুটোই শেয়ার শিট দিয়ে ডাউনলোড / সেভ / পাঠানো যায়
 /// (Google Drive, WhatsApp, ইমেইল, ফোনের Downloads ইত্যাদি)।
+///
+/// ফরম্যাট v3: সব টেবিলের ডেটা (দোকান, স্টাফ, রিটেইলার, পলিসি,
+/// অডিট লগ, পার্টনার SLA) + data অংশের SHA-256 checksum।
+/// backup_records রিস্টোর হয় না — সেটি এই ডিভাইসে তৈরি
+/// ব্যাকআপগুলোর মেটাডেটা; ব্যাকআপ ফাইলে সেটি থাকলেও উপেক্ষা
+/// করা হয় (লুপ এড়াতে)। v1 ও v2 ব্যাকআপও চলে — সেগুলোতে
+/// নতুন অংশ না থাকলে খালি ধরা হয়, checksum না থাকলে
+/// checksum যাচাই বাদ যায়।
 class BackupService {
   static const String appId = 'firoza_incentive_tracker';
-  static const int backupFormatVersion = 2;
+  static const int backupFormatVersion = 3;
+
+  /// [data] অংশের SHA-256 checksum — ফাইল নষ্ট/বদলে গেলে
+  /// রিস্টোরের আগেই ধরা পড়ে। jsonEncode-এর আউটপুটই
+  /// canonical স্ট্রিং (একই ক্রমে লেখা ও পড়া হয়)।
+  static String computeChecksum(Map<String, dynamic> data) =>
+      sha256.convert(utf8.encode(jsonEncode(data))).toString();
 
   static String _stamp([DateTime? now]) =>
       DateFormat('yyyyMMdd_HHmm').format(now ?? DateTime.now());
@@ -43,13 +58,17 @@ class BackupService {
       'appVersion': appVersion,
       'exportedAt': DateTime.now().toIso8601String(),
       'counts': counts,
+      'checksum': computeChecksum(data),
       'data': data,
     };
   }
 
   /// ফাইলটি আসলেই এই অ্যাপের ব্যাকআপ কিনা যাচাই করে।
-  /// v1 ও v2 — দুই সংস্করণের ব্যাকআপই চলে (v1-এ স্টক /
-  /// বিক্রি / কাস্টমার ছিল না — সেগুলো ঐচ্ছিক)।
+  /// v1, v2 ও v3 — তিন সংস্করণের ব্যাকআপই চলে (v1-এ স্টক /
+  /// বিক্রি / কাস্টমার ছিল না, v2-তে দোকান/স্টাফ/রিটেইলার/
+  /// পলিসি/অডিট লগ/SLA ছিল না — সেগুলো ঐচ্ছিক)।
+  /// checksum থাকলে (v3) সেটি মিলিয়ে দেখা হয় — না মিললে
+  /// ফাইলটি নষ্ট/বদলে গেছে ধরে রিস্টোর আটকে যায়।
   static String? validateBackup(Map<String, dynamic> json) {
     if (json['app'] != appId) return 'এটি এই অ্যাপের ব্যাকআপ ফাইল নয়।';
     final v = json['backupFormatVersion'];
@@ -71,6 +90,28 @@ class BackupService {
     for (final key in ['stockItems', 'sales', 'customers']) {
       if (data.containsKey(key) && data[key] is! List) {
         return 'ব্যাকআপ ফাইলে "$key" অংশটি নষ্ট।';
+      }
+    }
+    // v3-তে নতুন অংশ — না থাকলে (v1/v2 ব্যাকআপ) চলবে, তবে
+    // থাকলে অবশ্যই List হতে হবে।
+    for (final key in [
+      'shops',
+      'staff',
+      'retailers',
+      'policies',
+      'auditLog',
+      'partnerSettings',
+    ]) {
+      if (data.containsKey(key) && data[key] is! List) {
+        return 'ব্যাকআপ ফাইলে "$key" অংশটি নষ্ট।';
+      }
+    }
+    // v3 checksum — থাকলে মিলতেই হবে; না থাকলে (v1/v2)
+    // যাচাই বাদ যায়।
+    final checksum = json['checksum'];
+    if (checksum is String && checksum.isNotEmpty) {
+      if (computeChecksum(data) != checksum) {
+        return 'ব্যাকআপ ফাইলের checksum মিলছে না — ফাইলটি নষ্ট বা বদলে গেছে।';
       }
     }
     return null;

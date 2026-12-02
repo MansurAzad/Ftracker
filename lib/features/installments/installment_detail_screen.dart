@@ -6,6 +6,7 @@ import '../../core/constants/finance_partners.dart';
 import '../../core/utils/formatters.dart';
 import '../../data/providers/tracker_provider.dart';
 import '../../widgets/installment_card.dart';
+import 'edit_installment_sale_screen.dart';
 import 'partners_screen.dart';
 import 'record_receipt_screen.dart';
 
@@ -54,6 +55,16 @@ class InstallmentDetailScreen extends StatelessWidget {
       appBar: AppBar(
         title: Text(sale.model),
         actions: [
+          IconButton(
+            tooltip: 'বিক্রিটি সম্পাদনা করুন',
+            icon: const Icon(Icons.edit_outlined),
+            onPressed: () => Navigator.push(
+              context,
+              MaterialPageRoute(
+                  builder: (_) =>
+                      EditInstallmentSaleScreen(sale: sale)),
+            ),
+          ),
           IconButton(
             tooltip: 'বিক্রিটি মুছুন',
             icon: const Icon(Icons.delete_outline),
@@ -137,8 +148,24 @@ class InstallmentDetailScreen extends StatelessWidget {
           row('ব্যাংকে এসেছে', Fmt.taka(sale.partnerReceived)),
           row('এখনো বাকি', Fmt.taka(sale.partnerOutstanding),
               bold: true),
+          if (sale.receipts
+                  .fold(0.0, (s, r) => s + r.feeAmount) >
+              0)
+            row(
+                'রিসিটে মোট ফি/কাটা',
+                Fmt.taka(sale.receipts
+                    .fold(0.0, (s, r) => s + r.feeAmount))),
           const Divider(height: 24),
           row('বিক্রির তারিখ', Fmt.date(sale.saleDate)),
+          // এই বিক্রির সময়ের SLA (বিক্রির সঙ্গে সংরক্ষিত);
+          // পুরোনো বিক্রিতে না থাকলে পার্টনারের বর্তমান সেটিং।
+          row(
+              'চুক্তির SLA (সেটেলমেন্ট সময়সীমা)',
+              (sale.partnerSlaDays ??
+                          p.slaDaysForPartner(sale.partnerId)) ==
+                      null
+                  ? 'সেট করা হয়নি'
+                  : '${sale.partnerSlaDays ?? p.slaDaysForPartner(sale.partnerId)} দিন'),
           row('কোম্পানির কিস্তির মেয়াদ (চুক্তির তথ্য)',
               '${sale.tenureMonths} মাস'),
           if (sale.partnerApplicationId.isNotEmpty)
@@ -203,12 +230,42 @@ class InstallmentDetailScreen extends StatelessWidget {
                     subtitle: Text(
                         '${Fmt.date(r.date)}'
                         '${r.bankReference.isNotEmpty ? ' • রেফ: ${r.bankReference}' : ''}'
+                        '${r.feeAmount > 0 ? '\nফি/কাটা: ${Fmt.taka(r.feeAmount)}${r.feeReason.isNotEmpty ? ' (${r.feeReason})' : ''}' : ''}'
+                        '${r.bankMatched ? '\nব্যাংক স্টেটমেন্টের সঙ্গে মিলেছে' : ''}'
+                        '${r.clawback ? '\nক্লব্যাক / ফেরত চাওয়া হয়েছে' : ''}'
                         '${r.note.isNotEmpty ? '\n${r.note}' : ''}'),
                     trailing: IconButton(
+                      tooltip: 'রিসিটটি মুছুন',
                       icon: const Icon(Icons.delete_outline),
-                      onPressed: () => context
-                          .read<TrackerProvider>()
-                          .removeSettlementReceipt(sale.id, r.id),
+                      onPressed: () async {
+                        // বিক্রি মোছার মতোই রিসিট মোছার আগেও
+                        // নিশ্চিতকরণ ডায়ালগ দেখানো হয়।
+                        final ok = await showDialog<bool>(
+                          context: context,
+                          builder: (_) => AlertDialog(
+                            title: const Text('রিসিটটি মুছে ফেলবেন?'),
+                            content: Text(
+                                'এই ${Fmt.taka(r.amount)} টাকার ব্যাংক '
+                                'রিসিট মুছে যাবে — মোট প্রাপ্তি ও '
+                                'বাকি হিসাব আবার আপডেট হবে।'),
+                            actions: [
+                              TextButton(
+                                  onPressed: () =>
+                                      Navigator.pop(context, false),
+                                  child: const Text('না')),
+                              FilledButton(
+                                  onPressed: () =>
+                                      Navigator.pop(context, true),
+                                  child: const Text('মুছুন')),
+                            ],
+                          ),
+                        );
+                        if (ok == true && context.mounted) {
+                          context
+                              .read<TrackerProvider>()
+                              .removeSettlementReceipt(sale.id, r.id);
+                        }
+                      },
                     ),
                   ),
                 )),

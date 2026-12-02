@@ -7,8 +7,9 @@
 //   provider.removeStockItem(String id) + provider.addStockItem(StockItem)
 //       — বিক্রি হওয়া স্টক আইটেমকে "বিক্রি হয়েছে" চিহ্নিত করতে
 //   provider.recalcAchievedForMonth(String month) — 'yyyy-MM'
-import 'dart:math';
-
+//   provider.customers / shops / staff / retailers (List)
+//   provider.upsertCustomerByPhone(String name, String phone)
+//       — বিক্রির ক্রেতার id বের করতে
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
@@ -16,7 +17,9 @@ import '../../core/constants/brands.dart';
 import '../../core/constants/finance_partners.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/utils/formatters.dart';
+import '../../core/utils/ids.dart';
 import '../../core/utils/imei.dart';
+import '../../core/utils/validators.dart';
 import '../../data/models/installment_sale.dart';
 import '../../data/models/stock.dart';
 import '../../data/providers/tracker_provider.dart';
@@ -51,6 +54,12 @@ class _S extends State<AddSaleScreen> {
   String partnerId = 'halal_flex';
   String? selectedStockId;
   DateTime saleDate = DateTime.now();
+  // ঐচ্ছিক সংযোগ — পুরোনো ক্রেতা/দোকান/স্টাফ/রিটেইলার
+  // বাছলে বিক্রির রেকর্ডে তাদের id বসে; না বাছলে খালি থাকে।
+  String? selectedCustomerId;
+  String? selectedShopId;
+  String? selectedStaffId;
+  String? selectedRetailerId;
 
   final customPartner = TextEditingController();
   final customerName = TextEditingController();
@@ -73,9 +82,6 @@ class _S extends State<AddSaleScreen> {
     }
     super.dispose();
   }
-
-  String _newId() =>
-      '${DateTime.now().microsecondsSinceEpoch}-${Random().nextInt(999999)}';
 
   void _onBrandChanged(String v) {
     setState(() {
@@ -108,6 +114,41 @@ class _S extends State<AddSaleScreen> {
     });
   }
 
+  void _onCustomerSelected(String? customerId, TrackerProvider p) {
+    if (customerId == null) {
+      setState(() => selectedCustomerId = null);
+      return;
+    }
+    final matches = p.customers.where((e) => e.id == customerId).toList();
+    if (matches.isEmpty) return;
+    final c = matches.first;
+    setState(() {
+      selectedCustomerId = customerId;
+      customerName.text = c.name;
+      customerPhone.text = c.phone;
+    });
+  }
+
+  // নাম/ফোন হাতে বদলালে বাছা ক্রেতার সঙ্গে আর না মিললে
+  // সেই বাছাই ছেড়ে দেওয়া হয়।
+  void _clearCustomerSelectionIfEdited(TrackerProvider p) {
+    if (selectedCustomerId == null) return;
+    final matches =
+        p.customers.where((e) => e.id == selectedCustomerId).toList();
+    if (matches.isEmpty ||
+        matches.first.name != customerName.text.trim() ||
+        matches.first.phone != customerPhone.text.trim()) {
+      setState(() => selectedCustomerId = null);
+    }
+  }
+
+  void _onShopSelected(String? shopId) {
+    setState(() {
+      selectedShopId = shopId;
+      // দোকান বদলালে আগের স্টাফ-বাছাই আর নাও মিলতে পারে।
+      selectedStaffId = null;
+    });
+  }
   Future<void> _pickSaleDate() async {
     final d = await showDatePicker(
       context: context,
@@ -131,22 +172,26 @@ class _S extends State<AddSaleScreen> {
       setState(() => error = 'মোবাইলের মডেল লিখুন');
       return;
     }
+    // ফোন ঐচ্ছিক, তবে লেখা থাকলে বৈধ বাংলাদেশি নম্বর হতেই
+    // হবে; +880 রূপ লিখলে 01 রূপে নরমালাইজ করে সেভ হয়
+    // (একই ক্রেতা দুবার তৈরি হওয়া ঠেকায়)।
+    final phoneErr = validatePhone(customerPhone.text);
+    if (phoneErr != null) {
+      setState(() => error = phoneErr);
+      return;
+    }
+    final phone = normalizePhone(customerPhone.text) ?? '';
     // মোট দাম: খালি / ভুল লেখা / শূন্য বা ঋণাত্মক — কোনোটাই
     // চুপচাপ ০ ধরে সেভ করা হয় না।
-    final totalText = totalPrice.text.trim();
-    if (totalText.isEmpty) {
-      setState(() => error = 'মোট দাম লিখুন');
+    final totalErr = requirePositiveAmount(totalPrice.text,
+        emptyMessage: 'মোট দাম লিখুন',
+        invalidMessage: 'মোট দামে শুধু সংখ্যা লিখুন',
+        nonPositiveMessage: 'মোট দাম ০-এর বেশি হতে হবে');
+    if (totalErr != null) {
+      setState(() => error = totalErr);
       return;
     }
-    final total = double.tryParse(totalText);
-    if (total == null) {
-      setState(() => error = 'মোট দামে শুধু সংখ্যা লিখুন');
-      return;
-    }
-    if (total <= 0) {
-      setState(() => error = 'মোট দাম ০-এর বেশি হতে হবে');
-      return;
-    }
+    final total = parseAmount(totalPrice.text)!;
     // পরিশোধের টাকা: খালি থাকলে নগদ বিক্রিতে মোট দামের সমান,
     // EMI বিক্রিতে ডাউন পেমেন্ট ০ ধরা হয়। ভুল লেখা হলে ভুল জানানো হয়।
     final paidText = amountPaid.text.trim();
@@ -154,7 +199,7 @@ class _S extends State<AddSaleScreen> {
     if (paidText.isEmpty) {
       paid = isEmi ? 0 : total;
     } else {
-      final parsed = double.tryParse(paidText);
+      final parsed = parseAmount(paidText);
       if (parsed == null) {
         setState(() => error = 'পরিশোধের টাকায় শুধু সংখ্যা লিখুন');
         return;
@@ -224,19 +269,30 @@ class _S extends State<AddSaleScreen> {
       }
     }
 
-    final saleRecordId = _newId();
+    // ক্রেতার id: বাছা ক্রেতা থাকলে তার id; না থাকলে ফোন
+    // দিয়ে আপসার্ট করে id নেওয়া হয় (ফোন খালি থাকলে '')।
+    // addSaleRecord পরে আবার ফোন দিয়ে আপসার্ট করে — একই
+    // ফোন হলে একই id থাকে, তাই ডুপ্লিকেট হয় না।
+    String customerId = selectedCustomerId ?? '';
+    if (customerId.isEmpty && phone.isNotEmpty) {
+      final upserted = await p.upsertCustomerByPhone(
+          customerName.text.trim(), phone);
+      if (upserted != null) customerId = upserted.id;
+    }
+
+    final saleRecordId = newId();
     String? installmentSaleId;
 
     if (isEmi) {
       // --- ডুয়াল-সেভের EMI অংশ: InstallmentSale তৈরি ---
-      installmentSaleId = _newId();
+      installmentSaleId = newId();
       final installmentSale = InstallmentSale(
         id: installmentSaleId,
         brandId: brandId,
         partnerId: partnerId,
         customPartnerName: customPartner.text.trim(),
         customerName: customerName.text.trim(),
-        customerPhone: customerPhone.text.trim(),
+        customerPhone: phone,
         model: model.text.trim(),
         imei: imeiValue,
         saleDate: saleDate,
@@ -258,7 +314,7 @@ class _S extends State<AddSaleScreen> {
       model: model.text.trim(),
       imei: imeiValue,
       customerName: customerName.text.trim(),
-      customerPhone: customerPhone.text.trim(),
+      customerPhone: phone,
       saleDate: saleDate,
       saleType: saleType,
       totalPrice: total,
@@ -267,6 +323,10 @@ class _S extends State<AddSaleScreen> {
       installmentSaleId: installmentSaleId ?? '',
       stockItemId: selectedStockId ?? '',
       note: note.text.trim(),
+      shopId: selectedShopId ?? '',
+      staffId: selectedStaffId ?? '',
+      retailerId: selectedRetailerId ?? '',
+      customerId: customerId,
     );
     await p.addSaleRecord(sale);
 
@@ -297,6 +357,10 @@ class _S extends State<AddSaleScreen> {
       partnerId = partners.first.id;
     }
     final inStock = _inStockForBrand(p);
+    // দোকান বাছা থাকলে শুধু ওই দোকানের স্টাফ দেখায়।
+    final staffOptions = selectedShopId == null
+        ? p.staff
+        : p.staff.where((e) => e.shopId == selectedShopId).toList();
     final partner =
         isEmi ? partnerById(partnerId) : null;
 
@@ -398,16 +462,84 @@ class _S extends State<AddSaleScreen> {
             },
           ),
           const SizedBox(height: 12),
+          if (p.customers.isNotEmpty) ...[
+            DropdownButtonFormField<String>(
+              value: selectedCustomerId,
+              decoration: _dec('পুরোনো ক্রেতা বাছুন (ঐচ্ছিক)',
+                  'বাছলে নাম ও মোবাইল নিজে থেকে বসবে'),
+              items: [
+                const DropdownMenuItem<String>(
+                    value: null, child: Text('নতুন ক্রেতা')),
+                ...p.customers.map((c) => DropdownMenuItem<String>(
+                    value: c.id,
+                    child: Text(
+                        '${c.name}${c.phone.isNotEmpty ? ' • ${c.phone}' : ''}'))),
+              ],
+              onChanged: (v) => _onCustomerSelected(v, p),
+            ),
+            const SizedBox(height: 12),
+          ],
           TextField(
-              controller: customerName,
-              decoration: _dec('ক্রেতার নাম')),
+            controller: customerName,
+            decoration: _dec('ক্রেতার নাম'),
+            onChanged: (_) => _clearCustomerSelectionIfEdited(p),
+          ),
           const SizedBox(height: 12),
           TextField(
             controller: customerPhone,
             keyboardType: TextInputType.phone,
             decoration: _dec('ক্রেতার মোবাইল নম্বর'),
+            onChanged: (_) => _clearCustomerSelectionIfEdited(p),
           ),
           const SizedBox(height: 12),
+          if (p.shops.isNotEmpty) ...[
+            DropdownButtonFormField<String>(
+              value: selectedShopId,
+              decoration: _dec('দোকান (ঐচ্ছিক)'),
+              items: [
+                const DropdownMenuItem<String>(
+                    value: null, child: Text('দোকান বাছব না')),
+                ...p.shops.map((s) => DropdownMenuItem<String>(
+                    value: s.id, child: Text(s.name))),
+              ],
+              onChanged: (v) => _onShopSelected(v),
+            ),
+            const SizedBox(height: 12),
+          ],
+          if (staffOptions.isNotEmpty) ...[
+            DropdownButtonFormField<String>(
+              value: selectedStaffId,
+              decoration: _dec(selectedShopId == null
+                  ? 'স্টাফ (ঐচ্ছিক)'
+                  : 'স্টাফ (ঐচ্ছিক) — এই দোকানের'),
+              items: [
+                const DropdownMenuItem<String>(
+                    value: null, child: Text('স্টাফ বাছব না')),
+                ...staffOptions.map((m) => DropdownMenuItem<String>(
+                    value: m.id,
+                    child: Text(m.role.isEmpty
+                        ? m.name
+                        : '${m.name} • ${m.role}'))),
+              ],
+              onChanged: (v) => setState(() => selectedStaffId = v),
+            ),
+            const SizedBox(height: 12),
+          ],
+          if (p.retailers.isNotEmpty) ...[
+            DropdownButtonFormField<String>(
+              value: selectedRetailerId,
+              decoration:
+                  _dec('রিটেইলার (ঐচ্ছিক)', 'রিটেইলারের মাধ্যমে বিক্রি হলে'),
+              items: [
+                const DropdownMenuItem<String>(
+                    value: null, child: Text('রিটেইলার নয়')),
+                ...p.retailers.map((r) => DropdownMenuItem<String>(
+                    value: r.id, child: Text(r.name))),
+              ],
+              onChanged: (v) => setState(() => selectedRetailerId = v),
+            ),
+            const SizedBox(height: 12),
+          ],
           TextField(
             controller: totalPrice,
             keyboardType: TextInputType.number,

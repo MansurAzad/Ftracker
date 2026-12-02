@@ -21,12 +21,20 @@ extension SettlementStatusX on SettlementStatus {
 }
 
 /// পার্টনারের কাছ থেকে ব্যাংকে একবারে আসা টাকার রেকর্ড।
+/// feeAmount: ব্যাংক/পার্টনার এই জমা থেকে কেটে নেওয়া ফি (থাকলে,
+/// ব্যবহারকারী বসাবেন; ডিফল্ট ০)। bankMatched: ব্যাংক স্টেটমেন্টের
+/// সঙ্গে মিলিয়ে দেখা হয়েছে কি না। clawback: পার্টনার পরে এই
+/// টাকা ফেরত চেয়েছে/কেটে নিয়েছে কি না।
 class SettlementReceipt {
   final String id;
   final double amount;
   final DateTime date;
   final String bankReference;
   final String note;
+  final double feeAmount;
+  final String feeReason;
+  final bool bankMatched;
+  final bool clawback;
 
   const SettlementReceipt({
     required this.id,
@@ -34,7 +42,33 @@ class SettlementReceipt {
     required this.date,
     this.bankReference = '',
     this.note = '',
+    this.feeAmount = 0,
+    this.feeReason = '',
+    this.bankMatched = false,
+    this.clawback = false,
   });
+
+  SettlementReceipt copyWith({
+    double? amount,
+    DateTime? date,
+    String? bankReference,
+    String? note,
+    double? feeAmount,
+    String? feeReason,
+    bool? bankMatched,
+    bool? clawback,
+  }) =>
+      SettlementReceipt(
+        id: id,
+        amount: amount ?? this.amount,
+        date: date ?? this.date,
+        bankReference: bankReference ?? this.bankReference,
+        note: note ?? this.note,
+        feeAmount: feeAmount ?? this.feeAmount,
+        feeReason: feeReason ?? this.feeReason,
+        bankMatched: bankMatched ?? this.bankMatched,
+        clawback: clawback ?? this.clawback,
+      );
 
   Map<String, dynamic> toJson() => {
         'id': id,
@@ -42,6 +76,10 @@ class SettlementReceipt {
         'date': date.toIso8601String(),
         'bankReference': bankReference,
         'note': note,
+        'feeAmount': feeAmount,
+        'feeReason': feeReason,
+        'bankMatched': bankMatched,
+        'clawback': clawback,
       };
 
   factory SettlementReceipt.fromJson(Map<String, dynamic> j) =>
@@ -51,6 +89,10 @@ class SettlementReceipt {
         date: DateTime.parse(j['date'] as String),
         bankReference: (j['bankReference'] ?? '') as String,
         note: (j['note'] ?? '') as String,
+        feeAmount: ((j['feeAmount'] ?? 0) as num).toDouble(),
+        feeReason: (j['feeReason'] ?? '') as String,
+        bankMatched: (j['bankMatched'] ?? false) as bool,
+        clawback: (j['clawback'] ?? false) as bool,
       );
 }
 
@@ -90,6 +132,14 @@ class InstallmentSale {
   final List<SettlementReceipt> receipts;
   final String note;
 
+  /// এই পার্টনারের চুক্তি অনুযায়ী সেটেলমেন্টের সময়সীমা (দিন) —
+  /// ব্যবহারকারী/পার্টনার সেটিং থেকে বসে; না জানা থাকলে null,
+  /// কখনো বানানো মান নয়।
+  final int? partnerSlaDays;
+
+  /// কাস্টমার টেবিলের সঙ্গে যুক্তি (customers.id) — পুরোনো সারিতে ''।
+  final String customerId;
+
   const InstallmentSale({
     required this.id,
     required this.brandId,
@@ -109,6 +159,8 @@ class InstallmentSale {
     this.expectedSettlementDate,
     this.receipts = const [],
     this.note = '',
+    this.partnerSlaDays,
+    this.customerId = '',
   });
 
   double get totalPrice => emiPrice > 0 ? emiPrice : cashPrice;
@@ -164,26 +216,52 @@ class InstallmentSale {
     return SettlementStatus.pending;
   }
 
-  InstallmentSale copyWith({List<SettlementReceipt>? receipts}) =>
+  InstallmentSale copyWith({
+    List<SettlementReceipt>? receipts,
+    String? customerName,
+    String? customerPhone,
+    String? model,
+    String? imei,
+    DateTime? saleDate,
+    double? cashPrice,
+    double? emiPrice,
+    double? downPayment,
+    String? downPaymentMethod,
+    int? tenureMonths,
+    String? partnerApplicationId,
+    DateTime? expectedSettlementDate,
+    bool clearExpectedSettlementDate = false,
+    String? note,
+    int? partnerSlaDays,
+    bool clearPartnerSlaDays = false,
+    String? customerId,
+  }) =>
       InstallmentSale(
         id: id,
         brandId: brandId,
         partnerId: partnerId,
         customPartnerName: customPartnerName,
-        customerName: customerName,
-        customerPhone: customerPhone,
-        model: model,
-        imei: imei,
-        saleDate: saleDate,
-        cashPrice: cashPrice,
-        emiPrice: emiPrice,
-        downPayment: downPayment,
-        downPaymentMethod: downPaymentMethod,
-        tenureMonths: tenureMonths,
-        partnerApplicationId: partnerApplicationId,
-        expectedSettlementDate: expectedSettlementDate,
+        customerName: customerName ?? this.customerName,
+        customerPhone: customerPhone ?? this.customerPhone,
+        model: model ?? this.model,
+        imei: imei ?? this.imei,
+        saleDate: saleDate ?? this.saleDate,
+        cashPrice: cashPrice ?? this.cashPrice,
+        emiPrice: emiPrice ?? this.emiPrice,
+        downPayment: downPayment ?? this.downPayment,
+        downPaymentMethod: downPaymentMethod ?? this.downPaymentMethod,
+        tenureMonths: tenureMonths ?? this.tenureMonths,
+        partnerApplicationId:
+            partnerApplicationId ?? this.partnerApplicationId,
+        expectedSettlementDate: clearExpectedSettlementDate
+            ? null
+            : (expectedSettlementDate ?? this.expectedSettlementDate),
         receipts: receipts ?? this.receipts,
-        note: note,
+        note: note ?? this.note,
+        partnerSlaDays: clearPartnerSlaDays
+            ? null
+            : (partnerSlaDays ?? this.partnerSlaDays),
+        customerId: customerId ?? this.customerId,
       );
 
   Map<String, dynamic> toJson() => {
@@ -205,6 +283,8 @@ class InstallmentSale {
         'expectedSettlementDate': expectedSettlementDate?.toIso8601String(),
         'receipts': receipts.map((r) => r.toJson()).toList(),
         'note': note,
+        'partnerSlaDays': partnerSlaDays,
+        'customerId': customerId,
       };
 
   factory InstallmentSale.fromJson(Map<String, dynamic> j) =>
@@ -232,5 +312,9 @@ class InstallmentSale {
                 SettlementReceipt.fromJson(e as Map<String, dynamic>))
             .toList(),
         note: (j['note'] ?? '') as String,
+        partnerSlaDays: j['partnerSlaDays'] == null
+            ? null
+            : (j['partnerSlaDays'] as num).toInt(),
+        customerId: (j['customerId'] ?? '') as String,
       );
 }

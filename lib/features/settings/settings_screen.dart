@@ -9,6 +9,7 @@ import '../../core/theme/app_theme.dart';
 import '../../core/utils/formatters.dart';
 import '../../data/backup/backup_service.dart';
 import '../../data/database/app_database.dart';
+import '../../data/notifications/reminder_service.dart';
 import '../../data/providers/lock_provider.dart';
 import '../../data/providers/tracker_provider.dart';
 import '../../features/lock/lock_screen.dart';
@@ -27,11 +28,39 @@ class SettingsScreen extends StatefulWidget {
 class _SettingsScreenState extends State<SettingsScreen> {
   bool _busy = false;
   DateTime? _lastBackupAt;
+  bool _notifyOverdue = true;
+  bool _notifyBackup = true;
 
   @override
   void initState() {
     super.initState();
     _loadLastBackup();
+    _loadNotificationPrefs();
+  }
+
+  /// রিমাইন্ডার টগলের অবস্থা পড়ে — ডিফল্ট চালু।
+  Future<void> _loadNotificationPrefs() async {
+    final prefs = await SharedPreferences.getInstance();
+    if (!mounted) return;
+    setState(() {
+      _notifyOverdue =
+          prefs.getBool(ReminderService.keyOverdueAlerts) ?? true;
+      _notifyBackup =
+          prefs.getBool(ReminderService.keyBackupReminder) ?? true;
+    });
+  }
+
+  Future<void> _setNotificationPref(String key, bool value) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(key, value);
+    if (!mounted) return;
+    setState(() {
+      if (key == ReminderService.keyOverdueAlerts) {
+        _notifyOverdue = value;
+      } else if (key == ReminderService.keyBackupReminder) {
+        _notifyBackup = value;
+      }
+    });
   }
 
   Future<void> _loadLastBackup() async {
@@ -358,7 +387,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
           ),
           const SizedBox(height: 4),
           TextButton.icon(
-            onPressed: () {
+            onPressed: () async {
+              // CSV-তেও গ্রাহকের নাম ও ফোন প্লেইনটেক্সটে থাকে —
+              // তাই অন্য শেয়ার কাজগুলোর মতোই আগে সতর্কবার্তা।
+              if (!await _confirmPlaintextShare()) return;
               Clipboard.setData(ClipboardData(text: p.installmentCsv()));
               _toast('CSV কপি হয়েছে — Excel/Sheets-এ পেস্ট করুন');
             },
@@ -385,9 +417,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
           const SizedBox(height: 4),
           Text(
             lock.pinSet
-                ? 'অ্যাপ খুলতে ৪ সংখ্যার পিন লাগে। PIN ভুলে গেলে তা '
-                    'ফেরত পাওয়া যাবে না — শুধু ব্যাকআপ থেকে ডেটা '
-                    'রিস্টোর করা যাবে।'
+                ? 'অ্যাপ খুলতে ৪ সংখ্যার পিন লাগে। অ্যাপ ৫ মিনিট '
+                    'ব্যাকগ্রাউন্ডে থাকলে ফিরে এসে আবার পিন লাগবে। '
+                    'PIN ভুলে গেলে তা ফেরত পাওয়া যাবে না — শুধু '
+                    'ব্যাকআপ থেকে ডেটা রিস্টোর করা যাবে।'
                 : '৪ সংখ্যার পিন সেট করলে অ্যাপ খুলতে পিন লাগবে — '
                     'ফোন অন্যের হাতে গেলেও অ্যাপের ডেটা দেখা যাবে না।',
             style: theme.textTheme.bodySmall,
@@ -412,7 +445,37 @@ class _SettingsScreenState extends State<SettingsScreen> {
               label: const Text('PIN সরান'),
             ),
           ],
-          const SizedBox(height: 24),
+          const SizedBox(height: 16),
+          Text('রিমাইন্ডার (নোটিফিকেশন)',
+              style: theme.textTheme.titleLarge),
+          const SizedBox(height: 4),
+          Text(
+            'অ্যাপ চালু হলে বকেয়া সেটেলমেন্ট আর ব্যাকআপের কথা '
+            'মনে করিয়ে দেওয়া হয় — সব স্থানীয় নোটিফিকেশন, '
+            'কোনো সার্ভার বা ইন্টারনেট লাগে না। ফোনের সেটিংসে '
+            'নোটিফিকেশন বন্ধ থাকলে এগুলো দেখাবে না।',
+            style: theme.textTheme.bodySmall,
+          ),
+          const SizedBox(height: 8),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('বকেয়া সেটেলমেন্টের সতর্কবার্তা'),
+            subtitle: const Text(
+                'সময় পেরিয়ে যাওয়া সেটেলমেন্ট থাকলে অ্যাপ চালু হলে জানাবে।'),
+            value: _notifyOverdue,
+            onChanged: (v) => _setNotificationPref(
+                ReminderService.keyOverdueAlerts, v),
+          ),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('ব্যাকআপের মনে করিয়ে দেওয়া'),
+            subtitle: const Text(
+                '৭ দিন বা তার বেশি ব্যাকআপ না নিলে মনে করিয়ে দেবে।'),
+            value: _notifyBackup,
+            onChanged: (v) => _setNotificationPref(
+                ReminderService.keyBackupReminder, v),
+          ),
+          const SizedBox(height: 16),
           Card(
             color: AppColors.infoSoft,
             child: Padding(

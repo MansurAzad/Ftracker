@@ -2,30 +2,13 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../../core/constants/brands.dart';
 import '../../core/utils/formatters.dart';
+import '../../core/utils/validators.dart';
 import '../../data/models/incentive.dart';
 import '../../data/providers/tracker_provider.dart';
 
 /// টার্গেট এডিট — শুধু নির্বাচিত মাসের টার্গেট (পিস ও টাকা)
 /// বদলানো যায়। অর্জন (পিস/টাকা) বিক্রির রেকর্ড থেকে হিসাব
 /// হয়, তাই এখানে শুধু লেখা হিসেবে দেখানো হয় — ইনপুট নেই।
-
-/// ছোট স্থানীয় ভ্যালিডেটর: খালি / সংখ্যা নয় / ঋণাত্মক —
-/// কোনোটিই চলবে না; ভুল হলে ফিল্ডের নিচে বার্তা দেখায়।
-String? _qtyError(String? v) {
-  if (v == null || v.trim().isEmpty) return 'টার্গেট লিখুন';
-  final n = int.tryParse(v.trim());
-  if (n == null) return 'সঠিক সংখ্যা লিখুন';
-  if (n < 0) return 'ঋণাত্মক সংখ্যা হবে না';
-  return null;
-}
-
-String? _amountError(String? v) {
-  if (v == null || v.trim().isEmpty) return 'টার্গেট টাকা লিখুন';
-  final n = double.tryParse(v.trim());
-  if (n == null) return 'সঠিক সংখ্যা লিখুন';
-  if (n < 0) return 'ঋণাত্মক সংখ্যা হবে না';
-  return null;
-}
 
 class EditTargetScreen extends StatefulWidget {
   final BrandInfo brand;
@@ -67,8 +50,8 @@ class _S extends State<EditTargetScreen> {
     if (!_formKey.currentState!.validate()) return;
     final p = context.read<TrackerProvider>();
     final updated = _target.copyWith(
-      targetQty: int.parse(targetQty.text.trim()),
-      targetAmount: double.parse(targetAmt.text.trim()),
+      targetQty: parseQty(targetQty.text)!,
+      targetAmount: parseAmount(targetAmt.text)!,
       month: _month,
     );
     try {
@@ -101,7 +84,8 @@ class _S extends State<EditTargetScreen> {
               TextFormField(
                 controller: targetQty,
                 keyboardType: TextInputType.number,
-                validator: _qtyError,
+                validator: (v) => requireNonNegativeQty(v,
+                    emptyMessage: 'টার্গেট লিখুন'),
                 decoration: const InputDecoration(
                   labelText: 'টার্গেট (পিস)',
                   border: OutlineInputBorder(),
@@ -111,7 +95,8 @@ class _S extends State<EditTargetScreen> {
               TextFormField(
                 controller: targetAmt,
                 keyboardType: TextInputType.number,
-                validator: _amountError,
+                validator: (v) => requireNonNegativeAmount(v,
+                    emptyMessage: 'টার্গেট টাকা লিখুন'),
                 decoration: const InputDecoration(
                   labelText: 'টার্গেট টাকা (৳)',
                   border: OutlineInputBorder(),

@@ -2,15 +2,18 @@ import 'package:flutter/foundation.dart';
 import 'package:intl/intl.dart';
 
 import 'dart:math';
+import '../../core/utils/ids.dart';
 import '../backup/backup_service.dart';
 import '../database/app_database.dart';
 import '../dummy_data.dart';
+import '../models/directory.dart';
 import '../models/incentive.dart';
 import '../models/installment_sale.dart';
+import '../models/policy.dart';
 import '../models/stock.dart';
 
 /// অ্যাপের সব ডেটার একমাত্র উৎস। সবকিছু একটি SQLite ডাটাবেজে
-/// (`firoza_tracker.db`, স্কিমা v2) সেভ থাকে — অ্যাপ বন্ধ করলেও
+/// (`firoza_tracker.db`, স্কিমা v3) সেভ থাকে — অ্যাপ বন্ধ করলেও
 /// ডেটা থাকে। প্রতিটি পরিবর্তন সঙ্গে সঙ্গে ডাটাবেজে লেখা হয়।
 ///
 /// আচরণ-পরিবর্তন (v1.2.0+3 → 1.3.0):
@@ -89,6 +92,19 @@ class TrackerProvider extends ChangeNotifier {
   List<StockItem> stockItems = [];
   List<SaleRecord> salesRecords = [];
   List<Customer> customers = [];
+  List<Shop> shops = [];
+  List<StaffMember> staff = [];
+  List<Retailer> retailers = [];
+  List<Policy> policies = [];
+
+  /// অডিট লগ — নতুন সারি আগে (created_at DESC)।
+  List<AuditLogEntry> auditLog = [];
+
+  /// পার্টনার প্রতি SLA সেটিং — partnerId দিয়ে চেনা হয়।
+  Map<String, PartnerSetting> partnerSettings = {};
+
+  /// অ্যাপে তৈরি ব্যাকআপগুলোর মেটাডেটা (নতুন আগে)।
+  List<BackupRecord> backupRecords = [];
 
   /// বর্তমানে দেখানো মাস ('yyyy-MM') — ড্যাশবোর্ড, টার্গেট ও
   /// রিপোর্ট — সবাই এই একটাই মাস ব্যবহার করে।
@@ -122,6 +138,16 @@ class TrackerProvider extends ChangeNotifier {
       stockItems = await db.loadStockItems();
       salesRecords = await db.loadSaleRecords();
       customers = await db.loadCustomers();
+      shops = await db.loadShops();
+      staff = await db.loadStaff();
+      retailers = await db.loadRetailers();
+      policies = await db.loadPolicies();
+      auditLog = await db.loadAuditLog();
+      partnerSettings = {
+        for (final s in await db.loadPartnerSettings())
+          s.partnerId: s,
+      };
+      backupRecords = await db.loadBackupRecords();
       databaseAvailable = true;
       lastDatabaseError = null;
       // চলতি মাসে কোনো ব্র্যান্ডের সারি না থাকলে খালি সারি বানানো।
@@ -169,6 +195,32 @@ class TrackerProvider extends ChangeNotifier {
     return false;
   }
 
+  /// অডিট লগে একটি সারি যোগ করে — তৈরি/বদল/মোছার হিসাব।
+  /// best-effort: লগ লেখা ব্যর্থ হলে মূল লেখা আটকায় না —
+  /// error এখানেই ধরা হয়, কখনো throw করে না। মূল লেখা
+  /// সফল হওয়ার পরেই ডাকতে হবে (ব্যর্থ লেখার লগ হয় না)।
+  /// action: 'create' / 'update' / 'delete'।
+  Future<void> logAction(String entityType, String entityId,
+      String action, String detail) async {
+    final entry = AuditLogEntry(
+      id: newId(),
+      entityType: entityType,
+      entityId: entityId,
+      action: action,
+      actor: 'manager',
+      detail: detail,
+      createdAt: DateTime.now(),
+    );
+    auditLog.insert(0, entry);
+    notifyListeners();
+    if (!databaseAvailable) return;
+    try {
+      await AppDatabase.instance.saveAuditLog(entry);
+    } catch (_) {
+      // লগ ব্যর্থ হলেও মূল কাজ আটকাবে না; মেমরির সারিটি থাকে।
+    }
+  }
+
   /// [month]-এ কোনো ব্র্যান্ডের টার্গেট সারি না থাকলে খালি
   /// সারি (টার্গেট ০, অর্জন ০) মেমরিতে যোগ করে ডাটাবেজে সেভ
   /// করে। লেখা ব্যর্থ হলে _persist-ই lastDatabaseError বসায়;
@@ -202,7 +254,13 @@ class TrackerProvider extends ChangeNotifier {
       receiptCount +
       stockItems.length +
       salesRecords.length +
-      customers.length;
+      customers.length +
+      shops.length +
+      staff.length +
+      retailers.length +
+      policies.length +
+      partnerSettings.length +
+      auditLog.length;
 
   // ---- মাসভিত্তিক টার্গেট ----
   /// [month] মাসের সব ব্র্যান্ডের টার্গেট (ব্র্যান্ডের ক্রমে)।
@@ -360,6 +418,8 @@ class TrackerProvider extends ChangeNotifier {
     }
     notifyListeners();
     await _persist(() => AppDatabase.instance.saveTarget(row));
+    await logAction(
+        'target', row.brandId, 'update', '${row.brandId} ${row.month}');
   }
 
   Future<void> addIncentive(IncentiveRule r) async {
@@ -367,13 +427,22 @@ class TrackerProvider extends ChangeNotifier {
     incentives.add(r);
     notifyListeners();
     await _persist(() => AppDatabase.instance.saveIncentive(r));
+    await logAction('incentive', r.id, 'create', r.title);
   }
 
   Future<void> removeIncentive(String id) async {
     if (!await ensureDatabaseAvailable()) return;
+    String removedTitle = '';
+    for (final e in incentives) {
+      if (e.id == id) {
+        removedTitle = e.title;
+        break;
+      }
+    }
     incentives.removeWhere((e) => e.id == id);
     notifyListeners();
     await _persist(() => AppDatabase.instance.deleteIncentive(id));
+    await logAction('incentive', id, 'delete', removedTitle);
   }
 
   Future<void> addClaim(Claim c) async {
@@ -384,6 +453,7 @@ class TrackerProvider extends ChangeNotifier {
     claims.add(claim);
     notifyListeners();
     await _persist(() => AppDatabase.instance.saveClaim(claim));
+    await logAction('claim', claim.id, 'create', claim.title);
   }
 
   Future<void> setClaimStatus(String id, ClaimStatus s) async {
@@ -393,15 +463,25 @@ class TrackerProvider extends ChangeNotifier {
       claims[i] = claims[i].copyWith(status: s);
       notifyListeners();
       await _persist(() => AppDatabase.instance.saveClaim(claims[i]));
+      await logAction(
+          'claim', id, 'update', '${claims[i].title} → ${s.name}');
     }
   }
 
 
   Future<void> deleteClaim(String id) async {
     if (!await ensureDatabaseAvailable()) return;
+    String removedTitle = '';
+    for (final e in claims) {
+      if (e.id == id) {
+        removedTitle = e.title;
+        break;
+      }
+    }
     claims.removeWhere((e) => e.id == id);
     notifyListeners();
     await _persist(() => AppDatabase.instance.deleteClaim(id));
+    await logAction('claim', id, 'delete', removedTitle);
   }
 
   /// EMI বিক্রি এডিট করা (মার্জ-সময়ে যোগ): একই id থাকলে
@@ -434,6 +514,7 @@ class TrackerProvider extends ChangeNotifier {
         await AppDatabase.instance.saveSaleRecord(updatedRecord);
       }
     });
+    await logAction('installment_sale', sale.id, 'update', sale.model);
     if (updatedRecord != null) {
       await recalcAchievedForMonth(updatedRecord.month);
     }
@@ -444,6 +525,7 @@ class TrackerProvider extends ChangeNotifier {
   Future<void> updateStockItem(StockItem item) async {
     if (!await ensureDatabaseAvailable()) return;
     final i = stockItems.indexWhere((e) => e.id == item.id);
+    final isNew = i < 0;
     if (i >= 0) {
       stockItems[i] = item;
     } else {
@@ -451,6 +533,8 @@ class TrackerProvider extends ChangeNotifier {
     }
     notifyListeners();
     await _persist(() => AppDatabase.instance.saveStockItem(item));
+    await logAction(
+        'stock', item.id, isNew ? 'create' : 'update', item.imei);
   }
 
   // ---- স্টক ----
@@ -471,6 +555,7 @@ class TrackerProvider extends ChangeNotifier {
     stockItems.add(item);
     notifyListeners();
     await _persist(() => AppDatabase.instance.saveStockItem(item));
+    await logAction('stock', item.id, 'create', item.imei);
   }
 
   /// শুধু স্টকে থাকা (in_stock) আইটেমই মোছা যায় — বিক্রি
@@ -487,6 +572,7 @@ class TrackerProvider extends ChangeNotifier {
     stockItems.removeAt(i);
     notifyListeners();
     await _persist(() => AppDatabase.instance.deleteStockItem(id));
+    await logAction('stock', id, 'delete', '');
   }
 
   // ---- বিক্রির রেকর্ড ----
@@ -524,6 +610,7 @@ class TrackerProvider extends ChangeNotifier {
       if (soldItem != null) await db.saveStockItem(soldItem);
       if (upserted != null) await db.saveCustomer(upserted);
     });
+    await logAction('sale', record.id, 'create', record.model);
     await recalcAchievedForMonth(record.month);
   }
 
@@ -554,6 +641,7 @@ class TrackerProvider extends ChangeNotifier {
       await db.deleteSaleRecord(id);
       if (restored != null) await db.saveStockItem(restored);
     });
+    await logAction('sale', id, 'delete', removed.model);
     await recalcAchievedForMonth(removed.month);
   }
 
@@ -605,6 +693,9 @@ class TrackerProvider extends ChangeNotifier {
     }
     notifyListeners();
     await _persist(() => AppDatabase.instance.saveCustomer(saved));
+    await logAction(
+        'customer', saved.id, existing == null ? 'create' : 'update',
+        saved.phone);
   }
 
   /// ফোন দিয়ে কাস্টমার আপসার্ট করে; তৈরি/আপডেট হওয়া
@@ -613,10 +704,13 @@ class TrackerProvider extends ChangeNotifier {
       {String nid = ''}) async {
     if (phone.isEmpty) return null;
     if (!await ensureDatabaseAvailable()) return null;
+    final isNew = customerByPhone(phone) == null;
     final upserted =
         _upsertCustomerInMemory(name, phone, nid: nid);
     notifyListeners();
     await _persist(() => AppDatabase.instance.saveCustomer(upserted));
+    await logAction('customer', upserted.id,
+        isNew ? 'create' : 'update', phone);
     return upserted;
   }
 
@@ -682,6 +776,7 @@ class TrackerProvider extends ChangeNotifier {
     installmentSales.insert(0, sale);
     notifyListeners();
     await _persist(() => AppDatabase.instance.saveSale(sale));
+    await logAction('installment_sale', sale.id, 'create', sale.model);
   }
 
   Future<void> removeInstallmentSale(String id) async {
@@ -689,6 +784,7 @@ class TrackerProvider extends ChangeNotifier {
     installmentSales.removeWhere((e) => e.id == id);
     notifyListeners();
     await _persist(() => AppDatabase.instance.deleteSale(id));
+    await logAction('installment_sale', id, 'delete', '');
   }
 
   /// পার্টনারের টাকা ব্যাংকে এলে এই রিসিট যোগ হয়।
@@ -702,6 +798,8 @@ class TrackerProvider extends ChangeNotifier {
         sale.copyWith(receipts: [...sale.receipts, receipt]);
     notifyListeners();
     await _persist(() => AppDatabase.instance.saveSale(installmentSales[i]));
+    await logAction('receipt', receipt.id, 'create',
+        '${receipt.amount} (${receipt.bankReference})');
   }
 
   Future<void> removeSettlementReceipt(
@@ -715,11 +813,194 @@ class TrackerProvider extends ChangeNotifier {
             sale.receipts.where((r) => r.id != receiptId).toList());
     notifyListeners();
     await _persist(() => AppDatabase.instance.saveSale(installmentSales[i]));
+    await logAction('receipt', receiptId, 'delete', '');
+  }
+
+  // ---- দোকান / স্টাফ / রিটেইলার / পলিসি (Phase 2) ----
+
+  /// [brandId] ব্র্যান্ডের সব পলিসি।
+  List<Policy> policiesForBrand(String brandId) =>
+      policies.where((e) => e.brandId == brandId).toList();
+
+  /// [customerId] কাস্টমারের সব বিক্রির রেকর্ড (নতুন আগে)।
+  List<SaleRecord> salesForCustomer(String customerId) =>
+      salesRecords.where((e) => e.customerId == customerId).toList();
+
+  /// রিপিট কাস্টমার — একাধিক বিক্রি আছে এমন কাস্টমার।
+  List<Customer> get repeatCustomers {
+    final counts = <String, int>{};
+    for (final s in salesRecords) {
+      if (s.customerId.isEmpty) continue;
+      counts[s.customerId] = (counts[s.customerId] ?? 0) + 1;
+    }
+    return customers
+        .where((c) => (counts[c.id] ?? 0) > 1)
+        .toList();
+  }
+
+  Future<void> addShop(Shop shop) async {
+    if (!await ensureDatabaseAvailable()) return;
+    shops.add(shop);
+    notifyListeners();
+    await _persist(() => AppDatabase.instance.saveShop(shop));
+    await logAction('shop', shop.id, 'create', shop.name);
+  }
+
+  Future<void> updateShop(Shop shop) async {
+    if (!await ensureDatabaseAvailable()) return;
+    final i = shops.indexWhere((e) => e.id == shop.id);
+    if (i >= 0) {
+      shops[i] = shop;
+    } else {
+      shops.add(shop);
+    }
+    notifyListeners();
+    await _persist(() => AppDatabase.instance.saveShop(shop));
+    await logAction('shop', shop.id, 'update', shop.name);
+  }
+
+  Future<void> removeShop(String id) async {
+    if (!await ensureDatabaseAvailable()) return;
+    shops.removeWhere((e) => e.id == id);
+    notifyListeners();
+    await _persist(() => AppDatabase.instance.deleteShop(id));
+    await logAction('shop', id, 'delete', '');
+  }
+
+  Future<void> addStaff(StaffMember member) async {
+    if (!await ensureDatabaseAvailable()) return;
+    staff.add(member);
+    notifyListeners();
+    await _persist(() => AppDatabase.instance.saveStaff(member));
+    await logAction('staff', member.id, 'create', member.name);
+  }
+
+  Future<void> updateStaff(StaffMember member) async {
+    if (!await ensureDatabaseAvailable()) return;
+    final i = staff.indexWhere((e) => e.id == member.id);
+    if (i >= 0) {
+      staff[i] = member;
+    } else {
+      staff.add(member);
+    }
+    notifyListeners();
+    await _persist(() => AppDatabase.instance.saveStaff(member));
+    await logAction('staff', member.id, 'update', member.name);
+  }
+
+  Future<void> removeStaff(String id) async {
+    if (!await ensureDatabaseAvailable()) return;
+    staff.removeWhere((e) => e.id == id);
+    notifyListeners();
+    await _persist(() => AppDatabase.instance.deleteStaff(id));
+    await logAction('staff', id, 'delete', '');
+  }
+
+  Future<void> addRetailer(Retailer retailer) async {
+    if (!await ensureDatabaseAvailable()) return;
+    retailers.add(retailer);
+    notifyListeners();
+    await _persist(() => AppDatabase.instance.saveRetailer(retailer));
+    await logAction('retailer', retailer.id, 'create', retailer.name);
+  }
+
+  Future<void> updateRetailer(Retailer retailer) async {
+    if (!await ensureDatabaseAvailable()) return;
+    final i = retailers.indexWhere((e) => e.id == retailer.id);
+    if (i >= 0) {
+      retailers[i] = retailer;
+    } else {
+      retailers.add(retailer);
+    }
+    notifyListeners();
+    await _persist(() => AppDatabase.instance.saveRetailer(retailer));
+    await logAction('retailer', retailer.id, 'update', retailer.name);
+  }
+
+  Future<void> removeRetailer(String id) async {
+    if (!await ensureDatabaseAvailable()) return;
+    retailers.removeWhere((e) => e.id == id);
+    notifyListeners();
+    await _persist(() => AppDatabase.instance.deleteRetailer(id));
+    await logAction('retailer', id, 'delete', '');
+  }
+
+  Future<void> addPolicy(Policy policy) async {
+    if (!await ensureDatabaseAvailable()) return;
+    policies.add(policy);
+    notifyListeners();
+    await _persist(() => AppDatabase.instance.savePolicy(policy));
+    await logAction('policy', policy.id, 'create', policy.title);
+  }
+
+  Future<void> updatePolicy(Policy policy) async {
+    if (!await ensureDatabaseAvailable()) return;
+    final i = policies.indexWhere((e) => e.id == policy.id);
+    if (i >= 0) {
+      policies[i] = policy;
+    } else {
+      policies.add(policy);
+    }
+    notifyListeners();
+    await _persist(() => AppDatabase.instance.savePolicy(policy));
+    await logAction('policy', policy.id, 'update', policy.title);
+  }
+
+  Future<void> removePolicy(String id) async {
+    if (!await ensureDatabaseAvailable()) return;
+    policies.removeWhere((e) => e.id == id);
+    notifyListeners();
+    await _persist(() => AppDatabase.instance.deletePolicy(id));
+    await logAction('policy', id, 'delete', '');
+  }
+
+  // ---- পার্টনার SLA ----
+
+  /// [partnerId] পার্টনারের SLA (দিন) — সেট করা না থাকলে null।
+  int? slaDaysForPartner(String partnerId) =>
+      partnerSettings[partnerId]?.slaDays;
+
+  /// বিক্রির তারিখ + SLA দিন থেকে প্রত্যাশিত সেটেলমেন্টের তারিখ।
+  /// slaDays null হলে null (জানা নেই — বানানো তারিখ নয়)।
+  DateTime? expectedSettlementDateFor(DateTime saleDate, int? slaDays) {
+    if (slaDays == null) return null;
+    return saleDate.add(Duration(days: slaDays));
+  }
+
+  /// পার্টনারের SLA সেটিং সেভ করে (partnerId দিয়ে replace)।
+  Future<void> savePartnerSetting(PartnerSetting setting) async {
+    if (!await ensureDatabaseAvailable()) return;
+    partnerSettings[setting.partnerId] = setting;
+    notifyListeners();
+    await _persist(
+        () => AppDatabase.instance.savePartnerSetting(setting));
+    await logAction('partner_setting', setting.partnerId, 'update',
+        'SLA ${setting.slaDays ?? '-'} দিন');
+  }
+
+  Future<void> removePartnerSetting(String partnerId) async {
+    if (!await ensureDatabaseAvailable()) return;
+    partnerSettings.remove(partnerId);
+    notifyListeners();
+    await _persist(
+        () => AppDatabase.instance.deletePartnerSetting(partnerId));
+    await logAction('partner_setting', partnerId, 'delete', '');
+  }
+
+  // ---- ব্যাকআপ রেকর্ড (মেটাডেটা, P1-10) ----
+
+  /// অ্যাপে তৈরি একটি ব্যাকআপ ফাইলের মেটাডেটা সেভ করে।
+  Future<void> saveBackupRecord(BackupRecord record) async {
+    if (!await ensureDatabaseAvailable()) return;
+    backupRecords.insert(0, record);
+    notifyListeners();
+    await _persist(() => AppDatabase.instance.saveBackupRecord(record));
   }
 
   // ---- ব্যাকআপ / রিস্টোর ----
 
   /// বর্তমান সব ডেটা ব্যাকআপ-ফরম্যাটে সাজায়।
+  /// backupRecords বাদ — সেটি ব্যাকআপের মেটাডেটা, রিস্টোর হয় না।
   Map<String, dynamic> backupData() => {
         'targets': targets.map((e) => e.toJson()).toList(),
         'incentives': incentives.map((e) => e.toJson()).toList(),
@@ -729,12 +1010,21 @@ class TrackerProvider extends ChangeNotifier {
         'stockItems': stockItems.map((e) => e.toJson()).toList(),
         'sales': salesRecords.map((e) => e.toJson()).toList(),
         'customers': customers.map((e) => e.toJson()).toList(),
+        'shops': shops.map((e) => e.toJson()).toList(),
+        'staff': staff.map((e) => e.toJson()).toList(),
+        'retailers': retailers.map((e) => e.toJson()).toList(),
+        'policies': policies.map((e) => e.toJson()).toList(),
+        'auditLog': auditLog.map((e) => e.toJson()).toList(),
+        'partnerSettings':
+            partnerSettings.values.map((e) => e.toJson()).toList(),
       };
 
   /// যাচাই করা ব্যাকআপ JSON থেকে সব ডেটা রিস্টোর করে —
   /// আগের ডেটা পুরোপুরি বদলে যায়, ডাটাবেজেও সেভ হয়।
-  /// v1 ব্যাকআপে stockItems/sales/customers থাকে না — তখন
-  /// খালি তালিকা ধরা হয়।
+  /// v1 ব্যাকআপে stockItems/sales/customers থাকে না, v1/v2-তে
+  /// shops/staff/retailers/policies/auditLog/partnerSettings
+  /// থাকে না — তখন খালি তালিকা ধরা হয়। backupRecords
+  /// রিস্টোর হয় না (এই ডিভাইসের মেটাডেটা অটুট থাকে)।
   Future<void> restoreFromBackup(Map<String, dynamic> backupJson) async {
     final error = BackupService.validateBackup(backupJson);
     if (error != null) throw FormatException(error);
@@ -752,6 +1042,13 @@ class TrackerProvider extends ChangeNotifier {
     final newStockItems = parse('stockItems', StockItem.fromJson);
     final newSaleRecords = parse('sales', SaleRecord.fromJson);
     final newCustomers = parse('customers', Customer.fromJson);
+    final newShops = parse('shops', Shop.fromJson);
+    final newStaff = parse('staff', StaffMember.fromJson);
+    final newRetailers = parse('retailers', Retailer.fromJson);
+    final newPolicies = parse('policies', Policy.fromJson);
+    final newAuditLog = parse('auditLog', AuditLogEntry.fromJson);
+    final newPartnerSettings =
+        parse('partnerSettings', PartnerSetting.fromJson);
 
     targets = newTargets;
     incentives = newIncentives;
@@ -760,6 +1057,14 @@ class TrackerProvider extends ChangeNotifier {
     stockItems = newStockItems;
     salesRecords = newSaleRecords;
     customers = newCustomers;
+    shops = newShops;
+    staff = newStaff;
+    retailers = newRetailers;
+    policies = newPolicies;
+    auditLog = newAuditLog;
+    partnerSettings = {
+      for (final s in newPartnerSettings) s.partnerId: s,
+    };
     notifyListeners();
 
     if (databaseAvailable) {
@@ -771,6 +1076,12 @@ class TrackerProvider extends ChangeNotifier {
         stockItems: newStockItems,
         salesRecords: newSaleRecords,
         customers: newCustomers,
+        shops: newShops,
+        staff: newStaff,
+        retailers: newRetailers,
+        policies: newPolicies,
+        auditLog: newAuditLog,
+        partnerSettings: newPartnerSettings,
       );
       // ডাটাবেজে আসলে যা বসলো, মেমরিতে ঠিক তাই পড়া।
       targets = _orderTargets(await AppDatabase.instance.loadTargets());
@@ -780,6 +1091,15 @@ class TrackerProvider extends ChangeNotifier {
       stockItems = await AppDatabase.instance.loadStockItems();
       salesRecords = await AppDatabase.instance.loadSaleRecords();
       customers = await AppDatabase.instance.loadCustomers();
+      shops = await AppDatabase.instance.loadShops();
+      staff = await AppDatabase.instance.loadStaff();
+      retailers = await AppDatabase.instance.loadRetailers();
+      policies = await AppDatabase.instance.loadPolicies();
+      auditLog = await AppDatabase.instance.loadAuditLog();
+      partnerSettings = {
+        for (final s in await AppDatabase.instance.loadPartnerSettings())
+          s.partnerId: s,
+      };
       lastDatabaseError = null;
     }
     // রিস্টোর করা ডেটায় নির্বাচিত মাসের সারি না থাকলে বানানো।

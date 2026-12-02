@@ -8,8 +8,8 @@ import '../../data/models/incentive.dart';
 import '../../data/providers/tracker_provider.dart';
 import '../../widgets/empty_state.dart';
 import '../../widgets/installment_card.dart';
-import '../installments/installment_detail_screen.dart';
-import '../installments/partners_screen.dart';
+import '../policies/add_policy_screen.dart';
+import '../policies/policies_screen.dart';
 
 class BrandDetailScreen extends StatelessWidget {
   final BrandInfo brand;
@@ -21,6 +21,7 @@ class BrandDetailScreen extends StatelessWidget {
     final t = p.targetFor(brand.id, p.selectedMonth) ??
         BrandTarget(brandId: brand.id, month: p.selectedMonth);
     final inc = p.incentives.where((e) => e.brandId == brand.id).toList();
+    final policies = p.policiesForBrand(brand.id);
     final emiSales = p.salesForBrand(brand.id);
     final emiPartners = kFinancePartners
         .where((e) =>
@@ -76,13 +77,57 @@ class BrandDetailScreen extends StatelessWidget {
                   trailing: Text(Fmt.taka(e.amountPerUnit)),
                 )),
           const SizedBox(height: 12),
-          const Text('পলিসি নোট',
-              style:
-                  TextStyle(fontWeight: FontWeight.w800, fontSize: 16)),
+          Row(
+            children: [
+              const Expanded(
+                child: Text('পলিসি',
+                    style: TextStyle(
+                        fontWeight: FontWeight.w800, fontSize: 16)),
+              ),
+              TextButton.icon(
+                icon: const Icon(Icons.policy_outlined, size: 18),
+                label: Text(
+                    'সব পলিসি (${policies.length}টি)'),
+                onPressed: () => Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                      builder: (_) =>
+                          PoliciesScreen(brandId: brand.id)),
+                ),
+              ),
+            ],
+          ),
           const SizedBox(height: 6),
-          const Text(
-              'কোম্পানির দেওয়া পলিসি কাগজ অনুযায়ী এখানে নোট রাখুন। কোনো তথ্য নিশ্চিত না হলে অনুমান করে লিখবেন না।',
-              style: TextStyle(color: AppColors.textSecondary)),
+          if (policies.isEmpty)
+            const Text(
+              'এই ব্র্যান্ডের কোনো পলিসি এখনো যোগ হয়নি — '
+              'উপরে "সব পলিসি" থেকে কোম্পানির দেওয়া পলিসি '
+              'যোগ করুন। কোনো তথ্য নিশ্চিত না হলে অনুমান করে '
+              'লিখবেন না।',
+              style: TextStyle(color: AppColors.textSecondary),
+            )
+          else
+            ...policies.map((e) => Card(
+                  child: ListTile(
+                    leading: const CircleAvatar(
+                      backgroundColor: AppColors.primarySoft,
+                      child: Icon(Icons.policy_outlined,
+                          color: AppColors.primaryDark),
+                    ),
+                    title: Text(e.title),
+                    subtitle: Text(
+                      'কার্যকর: ${e.effectiveFrom == null ? 'তারিখ নেই' : Fmt.date(e.effectiveFrom!)}'
+                      '${e.body.isNotEmpty ? '\n${e.body}' : ''}',
+                    ),
+                    isThreeLine: e.body.isNotEmpty,
+                    onTap: () => Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                          builder: (_) =>
+                              AddPolicyScreen(existing: e)),
+                    ),
+                  ),
+                )),
           const SizedBox(height: 20),
           const Text('কিস্তি (EMI) — ফাইন্যান্স পার্টনার',
               style:

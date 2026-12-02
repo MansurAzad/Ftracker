@@ -4,7 +4,9 @@ import 'package:provider/provider.dart';
 import '../../core/constants/brands.dart';
 import '../../core/constants/finance_partners.dart';
 import '../../core/utils/formatters.dart';
+import '../../core/utils/ids.dart';
 import '../../core/utils/imei.dart';
+import '../../core/utils/validators.dart';
 import '../../data/models/installment_sale.dart';
 import '../../data/models/stock.dart';
 import '../../data/providers/tracker_provider.dart';
@@ -26,6 +28,10 @@ class _S extends State<AddInstallmentSaleScreen> {
   DateTime saleDate = DateTime.now();
   DateTime? expectedDate;
 
+  /// ব্যবহারকারী নিজে সম্ভাব্য তারিখ বসালে/মুছলে true —
+  /// তখন SLA বদলালেও আর নিজে থেকে বদলানো হয় না।
+  bool _expectedManual = false;
+
   final customPartner = TextEditingController();
   final customerName = TextEditingController();
   final customerPhone = TextEditingController();
@@ -45,6 +51,30 @@ class _S extends State<AddInstallmentSaleScreen> {
     cashPrice.addListener(_refresh);
     emiPrice.addListener(_refresh);
     downPayment.addListener(_refresh);
+    // পার্টনারের SLA সেট করা থাকলে সম্ভাব্য জমার তারিখ
+    // প্রথমেই নিজে থেকে বসে যায় (ব্যবহারকারী চাইলে বদলাতে
+    // পারেন)।
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _autoFillExpectedDate();
+    });
+  }
+
+  /// নির্বাচিত পার্টনারের SLA (দিন) থেকে বিক্রির তারিখ +
+  /// SLA = সম্ভাব্য জমার তারিখ। SLA সেট না থাকলে কিছুই
+  /// বসে না (null) — বানানো তারিখ নয়। ব্যবহারকারী নিজে
+  /// তারিখ বসালে/মুছলে আর নিজে থেকে বদলানো হয় না।
+  void _autoFillExpectedDate() {
+    if (_expectedManual) return;
+    final provider = context.read<TrackerProvider>();
+    final sla = provider.slaDaysForPartner(partnerId);
+    final auto =
+        provider.expectedSettlementDateFor(saleDate, sla);
+    if (auto != expectedDate) setState(() => expectedDate = auto);
+  }
+
+  void _onPartnerChanged(String v) {
+    setState(() => partnerId = v);
+    _autoFillExpectedDate();
   }
 
   void _refresh() => setState(() {});
@@ -60,10 +90,13 @@ class _S extends State<AddInstallmentSaleScreen> {
     super.dispose();
   }
 
-  double get _cash => double.tryParse(cashPrice.text) ?? 0;
-  double get _emi => double.tryParse(emiPrice.text) ?? 0;
+  // লাইভ হিসাবের পূর্বরূপ — এখানে ভুল লেখা ০ হিসেবে দেখানো
+  // হয় শুধু দেখার জন্য; সেভের সময় _save()-এ parseAmount
+  // দিয়ে কঠোর যাচাই হয়, তাই ভুল লেখা ০ ধরে সেভ হয় না।
+  double get _cash => parseAmount(cashPrice.text) ?? 0;
+  double get _emi => parseAmount(emiPrice.text) ?? 0;
   double get _total => _emi > 0 ? _emi : _cash;
-  double get _down => double.tryParse(downPayment.text) ?? 0;
+  double get _down => parseAmount(downPayment.text) ?? 0;
   double get _due => (_total - _down).clamp(0, 1e12);
 
   void _onBrandChanged(String v) {
@@ -72,6 +105,7 @@ class _S extends State<AddInstallmentSaleScreen> {
       final partners = partnersForBrand(v);
       partnerId = partners.first.id;
     });
+    _autoFillExpectedDate();
   }
 
   Future<void> _pickSaleDate() async {
@@ -81,7 +115,10 @@ class _S extends State<AddInstallmentSaleScreen> {
       firstDate: DateTime(2024),
       lastDate: DateTime(2030),
     );
-    if (d != null) setState(() => saleDate = d);
+    if (d != null) {
+      setState(() => saleDate = d);
+      _autoFillExpectedDate();
+    }
   }
 
   Future<void> _pickExpectedDate() async {
@@ -91,7 +128,12 @@ class _S extends State<AddInstallmentSaleScreen> {
       firstDate: DateTime(2024),
       lastDate: DateTime(2030),
     );
-    if (d != null) setState(() => expectedDate = d);
+    if (d != null) {
+      setState(() {
+        expectedDate = d;
+        _expectedManual = true;
+      });
+    }
   }
 
   void _save() {
@@ -103,6 +145,14 @@ class _S extends State<AddInstallmentSaleScreen> {
       setState(() => error = 'মোবাইলের মডেল লিখুন');
       return;
     }
+    // ফোন ঐচ্ছিক, তবে লেখা থাকলে বৈধ বাংলাদেশি নম্বর হতেই
+    // হবে; +880 রূপ লিখলে 01 রূপে নরমালাইজ করে সেভ হয়।
+    final phoneErr = validatePhone(customerPhone.text);
+    if (phoneErr != null) {
+      setState(() => error = phoneErr);
+      return;
+    }
+    final phone = normalizePhone(customerPhone.text) ?? '';
     // IMEI ঐচ্ছিক, তবে লেখা থাকলে ১৫ সংখ্যার হতে হবে, আর
     // আগেই স্টকে বা অন্য কোনো বিক্রিতে থাকলে সেভ করা যাবে না।
     final imeiValue = imei.text.trim();
@@ -132,11 +182,32 @@ class _S extends State<AddInstallmentSaleScreen> {
         return;
       }
     }
+    // দাম: অক্ষর লেখা থাকলে তা ০ ধরে সেভ করা হয় না —
+    // নগদ/কিস্তির দাম বা ডাউন পেমেন্টে শুধু সংখ্যা চলবে।
+    if (cashPrice.text.trim().isNotEmpty &&
+        parseAmount(cashPrice.text) == null) {
+      setState(() => error = 'নগদ দামে শুধু সংখ্যা লিখুন');
+      return;
+    }
+    if (emiPrice.text.trim().isNotEmpty &&
+        parseAmount(emiPrice.text) == null) {
+      setState(() => error = 'কিস্তির দামে শুধু সংখ্যা লিখুন');
+      return;
+    }
+    if (downPayment.text.trim().isNotEmpty &&
+        parseAmount(downPayment.text) == null) {
+      setState(() => error = 'ডাউন পেমেন্টে শুধু সংখ্যা লিখুন');
+      return;
+    }
     if (_total <= 0) {
       setState(() => error = 'মোবাইলের দাম লিখুন');
       return;
     }
-    if (_down < 0 || _down > _total) {
+    if (_down < 0) {
+      setState(() => error = 'ডাউন পেমেন্ট ঋণাত্মক হতে পারে না');
+      return;
+    }
+    if (_down > _total) {
       setState(
           () => error = 'ডাউন পেমেন্ট মোট দামের বেশি হতে পারে না');
       return;
@@ -145,13 +216,23 @@ class _S extends State<AddInstallmentSaleScreen> {
       setState(() => error = 'পার্টনারের আসল নাম লিখুন');
       return;
     }
+    // এই পার্টনারের SLA (সেট করা থাকলে) বিক্রির সঙ্গে
+    // সংরক্ষণ হয়, যাতে পরে SLA বদলালেও এই বিক্রির হিসাব
+    // আগের চুক্তি অনুযায়ীই থাকে। ব্যবহারকারী তারিখ নিজে
+    // না বদলে থাকলে SLA থেকে সম্ভাব্য তারিখও এখানে বসে।
+    final provider = context.read<TrackerProvider>();
+    final slaDays = provider.slaDaysForPartner(partnerId);
+    final effectiveExpectedDate = _expectedManual
+        ? expectedDate
+        : (expectedDate ??
+            provider.expectedSettlementDateFor(saleDate, slaDays));
     final sale = InstallmentSale(
-      id: DateTime.now().millisecondsSinceEpoch.toString(),
+      id: newId(),
       brandId: brandId,
       partnerId: partnerId,
       customPartnerName: customPartner.text.trim(),
       customerName: customerName.text.trim(),
-      customerPhone: customerPhone.text.trim(),
+      customerPhone: phone,
       model: model.text.trim(),
       imei: imei.text.trim(),
       saleDate: saleDate,
@@ -161,10 +242,11 @@ class _S extends State<AddInstallmentSaleScreen> {
       downPaymentMethod: downMethod,
       tenureMonths: tenure,
       partnerApplicationId: appId.text.trim(),
-      expectedSettlementDate: expectedDate,
+      expectedSettlementDate: effectiveExpectedDate,
+      partnerSlaDays: slaDays,
       note: note.text.trim(),
     );
-    context.read<TrackerProvider>().addInstallmentSale(sale);
+    provider.addInstallmentSale(sale);
     Navigator.pop(context);
   }
 
@@ -182,6 +264,8 @@ class _S extends State<AddInstallmentSaleScreen> {
       partnerId = partners.first.id;
     }
     final partner = partnerById(partnerId);
+    final slaDays =
+        context.watch<TrackerProvider>().slaDaysForPartner(partnerId);
     final showWarning =
         partner.verification == PartnerVerification.notFound ||
             partner.verification == PartnerVerification.notEmi;
@@ -208,11 +292,12 @@ class _S extends State<AddInstallmentSaleScreen> {
                 .map((e) => DropdownMenuItem(
                     value: e.id, child: Text(e.nameBn)))
                 .toList(),
-            onChanged: (v) => setState(() => partnerId = v!),
+            onChanged: (v) => _onPartnerChanged(v!),
           ),
           const SizedBox(height: 8),
           Text(
-            '${partner.downPaymentNote} • ${partner.tenureNote}',
+            '${partner.downPaymentNote} • ${partner.tenureNote}'
+            '${slaDays == null ? '' : ' • SLA: $slaDays দিনে ব্যাংকে আসবে'}',
             style: const TextStyle(color: AppColors.textSecondary, fontSize: 12),
           ),
           if (showWarning) ...[
@@ -357,14 +442,31 @@ class _S extends State<AddInstallmentSaleScreen> {
                 if (expectedDate != null)
                   IconButton(
                     icon: const Icon(Icons.clear),
-                    onPressed: () =>
-                        setState(() => expectedDate = null),
+                    onPressed: () => setState(() {
+                      expectedDate = null;
+                      _expectedManual = true;
+                    }),
                   ),
                 const Icon(Icons.calendar_month_outlined),
               ],
             ),
             onTap: _pickExpectedDate,
           ),
+          if (slaDays != null && !_expectedManual)
+            const Text(
+              'পার্টনারের SLA অনুযায়ী তারিখটি নিজে থেকে বসেছে — '
+              'চাইলে ক্যালেন্ডার থেকে বদলাতে পারেন।',
+              style: TextStyle(
+                  color: AppColors.textSecondary, fontSize: 12),
+            )
+          else if (slaDays == null)
+            const Text(
+              'এই পার্টনারের SLA এখনো সেট করা হয়নি — পার্টনার '
+              'পাতায় গিয়ে চুক্তি অনুযায়ী দিন বসালে নতুন বিক্রিতে '
+              'তারিখ নিজে থেকেই বসবে।',
+              style: TextStyle(
+                  color: AppColors.textSecondary, fontSize: 12),
+            ),
           TextField(
             controller: note,
             maxLines: 2,

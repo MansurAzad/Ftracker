@@ -1,11 +1,12 @@
-import 'dart:math';
-
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/constants/brands.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/utils/formatters.dart';
+import '../../core/utils/ids.dart';
+import '../../core/utils/validators.dart';
 import '../../data/models/incentive.dart';
 import '../../data/providers/tracker_provider.dart';
 
@@ -32,6 +33,9 @@ class _S extends State<AddClaimScreen> {
   final amount = TextEditingController();
   bool _amountEdited = false;
 
+  /// ঐচ্ছিক সাপোর্টিং ডকুমেন্ট (ছবি/PDF) — না থাকলে ''।
+  String _documentPath = '';
+
   @override
   void dispose() {
     title.dispose();
@@ -39,17 +43,8 @@ class _S extends State<AddClaimScreen> {
     super.dispose();
   }
 
-  // বাংলা সংখ্যা (০-৯) থাকলে ইংরেজি সংখ্যায় বদলে নেওয়া,
-  // যাতে বাংলা কীবোর্ডে লেখা পরিমাণও পড়া যায়।
-  static double? _parseAmount(String raw) {
-    const en = '0123456789';
-    const bn = '০১২৩৪৫৬৭৮৯';
-    final normalized = raw.split('').map((ch) {
-      final i = bn.indexOf(ch);
-      return i >= 0 ? en[i] : ch;
-    }).join('');
-    return double.tryParse(normalized.trim());
-  }
+  // পরিমাণ পড়া — শেয়ার্ড validators.parseAmount ব্যবহার
+  // হয় (বাংলা সংখ্যাও পড়ে; খালি/ভুল লেখায় null দেয়, ০ নয়)।
 
   static String _bn(String s) {
     const en = '0123456789';
@@ -112,18 +107,30 @@ class _S extends State<AddClaimScreen> {
     if (d != null) setState(() => claimDate = d);
   }
 
+  Future<void> _pickDocument() async {
+    final result = await FilePicker.platform.pickFiles(
+      type: FileType.custom,
+      allowedExtensions: ['jpg', 'jpeg', 'png', 'pdf'],
+    );
+    if (result == null || result.files.isEmpty) return;
+    final path = result.files.single.path;
+    if (path != null && path.isNotEmpty) {
+      setState(() => _documentPath = path);
+    }
+  }
+
   void _save(TrackerProvider p, String referenceNo) {
     if (!_formKey.currentState!.validate()) return;
-    final value = _parseAmount(amount.text)!;
+    final value = parseAmount(amount.text)!;
     final claim = Claim(
-      id:
-          '${DateTime.now().microsecondsSinceEpoch}-${Random().nextInt(999999)}',
+      id: newId(),
       brandId: brandId!,
       title: title.text.trim(),
       amount: value,
       status: ClaimStatus.pending,
       date: claimDate,
       referenceNo: referenceNo,
+      documentPath: _documentPath,
     );
     p.addClaim(claim);
     Navigator.pop(context);
@@ -155,7 +162,7 @@ class _S extends State<AddClaimScreen> {
 
     final computed =
         rule == null ? 0.0 : p.earnedForRule(rule!, month);
-    final entered = _parseAmount(amount.text);
+    final entered = parseAmount(amount.text);
     final differs = rule != null &&
         computed > 0 &&
         entered != null &&
@@ -265,7 +272,7 @@ class _S extends State<AddClaimScreen> {
               validator: (v) {
                 final text = (v ?? '').trim();
                 if (text.isEmpty) return 'পরিমাণ লিখুন';
-                final parsed = _parseAmount(text);
+                final parsed = parseAmount(text);
                 if (parsed == null) {
                   return 'সঠিক সংখ্যা লিখুন';
                 }
@@ -319,6 +326,72 @@ class _S extends State<AddClaimScreen> {
                               fontWeight: FontWeight.w700)),
                     ],
                   ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 20),
+            // ---- ঐচ্ছিক ডকুমেন্ট সংযুক্তি ----
+            Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: AppColors.surface,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: AppColors.border),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(Icons.attach_file_outlined,
+                          color: AppColors.primary),
+                      const SizedBox(width: 10),
+                      const Expanded(
+                        child: Text('সাপোর্টিং ডকুমেন্ট (ঐচ্ছিক)',
+                            style: TextStyle(
+                                fontWeight: FontWeight.w700)),
+                      ),
+                      TextButton.icon(
+                        onPressed: _pickDocument,
+                        icon: const Icon(Icons.upload_file_outlined,
+                            size: 18),
+                        label: Text(_documentPath.isEmpty
+                            ? 'ফাইল বাছুন'
+                            : 'বদলান'),
+                      ),
+                    ],
+                  ),
+                  if (_documentPath.isNotEmpty) ...[
+                    const SizedBox(height: 6),
+                    Row(
+                      children: [
+                        const Icon(Icons.description_outlined,
+                            size: 16,
+                            color: AppColors.textSecondary),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            _documentPath.split('/').last,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                                color: AppColors.textSecondary),
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: 'ডকুমেন্ট সরান',
+                          icon: const Icon(Icons.close,
+                              color: AppColors.danger, size: 18),
+                          onPressed: () =>
+                              setState(() => _documentPath = ''),
+                        ),
+                      ],
+                    ),
+                  ] else
+                    const Text(
+                      'ক্লেইমের প্রমাণ হিসেবে ছবি বা PDF যোগ করা যায়।',
+                      style: TextStyle(
+                          color: AppColors.textSecondary, fontSize: 12),
+                    ),
                 ],
               ),
             ),
