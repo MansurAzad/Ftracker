@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/theme/app_theme.dart';
+import '../../data/models/app_user.dart';
 import '../../data/providers/lock_provider.dart';
 
 /// PIN স্ক্রিনে কী কাজ হচ্ছে।
@@ -51,6 +52,12 @@ class _LockScreenState extends State<LockScreen> {
 
   String? _error;
   bool _busy = false;
+
+  /// ব্যবহারকারী বাছাই (unlock মোডে একাধিক সক্রিয় ব্যবহারকারী
+  /// থাকলে) — লক স্ক্রিনের পিকারে যাকে বাছা হয়, তার PIN-ই
+  /// যাচাই হয়। null মানে এখনো বাছা হয়নি — তখন বর্তমান
+  /// ব্যবহারকারী (বা প্রথম সক্রিয় ব্যবহারকারী) ধরা হয়।
+  AppUser? _selectedUser;
 
   /// setup মোডে প্রথম ধাপের পিন (দ্বিতীয় ধাপে মিলিয়ে দেখা হয়)।
   String? _firstPin;
@@ -164,7 +171,21 @@ class _LockScreenState extends State<LockScreen> {
           _succeed(true);
         case LockMode.unlock:
         case LockMode.verify:
-          final ok = await lock.verifyPin(pin);
+          // একাধিক সক্রিয় ব্যবহারকারী থাকলে (unlock মোডে)
+          // বাছা ব্যবহারকারীর PIN-ই যাচাই হয় — verifyPinFor।
+          // একজন মাত্র ব্যবহারকারী থাকলে আগের মতোই
+          // বর্তমান ব্যবহারকারীর PIN যাচাই হয় (verifyPin)।
+          final active = lock.users.where((u) => u.isActive).toList();
+          AppUser? target;
+          if (widget.mode == LockMode.unlock && active.length > 1) {
+            target = _selectedUser ?? lock.currentUser ?? active.first;
+            if (!active.any((u) => u.id == target!.id)) {
+              target = active.first;
+            }
+          }
+          final ok = target != null
+              ? await lock.verifyPinFor(target, pin)
+              : await lock.verifyPin(pin);
           if (!ok) {
             setState(() => _error = 'ভুল পিন — আবার চেষ্টা করুন');
             _clear();
@@ -207,6 +228,22 @@ class _LockScreenState extends State<LockScreen> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    // একাধিক সক্রিয় ব্যবহারকারী থাকলে (শুধু unlock মোডে)
+    // PIN দেওয়ার আগে নাম বেছে নিতে হয় — একজন মাত্র থাকলে
+    // আগের মতোই সরাসরি PIN চাওয়া হয়।
+    final lock = context.watch<LockProvider>();
+    final activeUsers =
+        lock.users.where((u) => u.isActive).toList();
+    final showPicker =
+        widget.mode == LockMode.unlock && activeUsers.length > 1;
+    final selectedUser = showPicker
+        ? (_selectedUser ?? lock.currentUser ?? activeUsers.first)
+        : null;
+    final pickerUser = showPicker &&
+            selectedUser != null &&
+            activeUsers.any((u) => u.id == selectedUser.id)
+        ? selectedUser
+        : (showPicker ? activeUsers.first : null);
     return PopScope(
       canPop: _canCancel,
       child: Scaffold(
@@ -246,6 +283,37 @@ class _LockScreenState extends State<LockScreen> {
                     textAlign: TextAlign.center,
                   ),
                   const SizedBox(height: 28),
+                  if (showPicker) ...[
+                    const Text(
+                      'ব্যবহারকারী বেছে নিন',
+                      style: TextStyle(fontWeight: FontWeight.w700),
+                    ),
+                    const SizedBox(height: 10),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      alignment: WrapAlignment.center,
+                      children: activeUsers.map((u) {
+                        final selected = u.id == pickerUser?.id;
+                        return ChoiceChip(
+                          label: Text('${u.name} • ${u.role.labelBn}'),
+                          selected: selected,
+                          onSelected: (_) {
+                            // বাছা ব্যবহারকারীই বর্তমান হয় —
+                            // PIN না থাকলে switchUser-ই আনলক করে
+                            // দেয়, থাকলে তার PIN চাওয়া হয়।
+                            setState(() {
+                              _selectedUser = u;
+                              _error = null;
+                            });
+                            context.read<LockProvider>().switchUser(u);
+                            _clear();
+                          },
+                        );
+                      }).toList(),
+                    ),
+                    const SizedBox(height: 20),
+                  ],
                   Row(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: List.generate(4, (i) => _pinBox(i)),

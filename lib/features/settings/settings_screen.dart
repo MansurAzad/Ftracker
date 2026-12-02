@@ -5,11 +5,13 @@ import 'package:flutter/services.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../core/l10n/app_strings.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/utils/formatters.dart';
 import '../../data/backup/backup_service.dart';
 import '../../data/database/app_database.dart';
 import '../../data/notifications/reminder_service.dart';
+import '../../data/providers/app_preferences_provider.dart';
 import '../../data/providers/lock_provider.dart';
 import '../../data/providers/tracker_provider.dart';
 import '../../features/lock/lock_screen.dart';
@@ -30,6 +32,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   DateTime? _lastBackupAt;
   bool _notifyOverdue = true;
   bool _notifyBackup = true;
+  bool _notifyTargetDeadline = true;
 
   @override
   void initState() {
@@ -47,6 +50,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
           prefs.getBool(ReminderService.keyOverdueAlerts) ?? true;
       _notifyBackup =
           prefs.getBool(ReminderService.keyBackupReminder) ?? true;
+      _notifyTargetDeadline = prefs.getBool(
+              ReminderService.keyTargetDeadlineReminder) ??
+          true;
     });
   }
 
@@ -59,6 +65,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
         _notifyOverdue = value;
       } else if (key == ReminderService.keyBackupReminder) {
         _notifyBackup = value;
+      } else if (key == ReminderService.keyTargetDeadlineReminder) {
+        _notifyTargetDeadline = value;
       }
     });
   }
@@ -102,6 +110,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
   /// কাজের (JSON ব্যাকআপ, .db কপি, CSV) আগেই এটি দেখানো হয়।
   /// true ফিরলে তবেই শেয়ার করা যাবে।
   Future<bool> _confirmPlaintextShare() async {
+    final lang =
+        context.read<AppPreferencesProvider>().languageCode;
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -113,10 +123,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
         actions: [
           TextButton(
               onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('বাতিল')),
+              child: Text(AppStrings.t('common_cancel', lang))),
           FilledButton(
               onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('শেয়ার করুন')),
+              child: Text(AppStrings.t('common_share', lang))),
         ],
       ),
     );
@@ -192,10 +202,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
         actions: [
           TextButton(
               onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('বাতিল')),
+              child: Text(AppStrings.t(
+                  'common_cancel',
+                  context
+                      .read<AppPreferencesProvider>()
+                      .languageCode))),
           FilledButton(
               onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('রিস্টোর করুন')),
+              child: Text(AppStrings.t(
+                  'common_restore',
+                  context
+                      .read<AppPreferencesProvider>()
+                      .languageCode))),
         ],
       ),
     );
@@ -203,6 +221,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final p = context.read<TrackerProvider>();
     await _run(() async {
       await p.restoreFromBackup(json!);
+      // রিস্টোরে users টেবিলও বদলে যায় — LockProvider-এর
+      // ব্যবহারকারী তালিকা আবার পড়া হয়, যাতে লক স্ক্রিন ও
+      // ভূমিকার গেটগুলো নতুন তালিকা দেখায়। (নোট: রিস্টোর
+      // করা ব্যবহারকারীদের PIN থাকলে অ্যাপ আবার লক হয় —
+      // নতুন তালিকা দিয়েই আনলক করতে হবে।)
+      if (mounted) await context.read<LockProvider>().load();
       _toast('রিস্টোর সম্পন্ন হয়েছে — সব ডেটা ব্যাকআপ থেকে এসেছে');
     });
   }
@@ -261,10 +285,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
         actions: [
           TextButton(
               onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('বাতিল')),
+              child: Text(AppStrings.t(
+                  'common_cancel',
+                  context
+                      .read<AppPreferencesProvider>()
+                      .languageCode))),
           FilledButton(
               onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('PIN সরান')),
+              child: Text(AppStrings.t(
+                  'common_remove_pin',
+                  context
+                      .read<AppPreferencesProvider>()
+                      .languageCode))),
         ],
       ),
     );
@@ -280,12 +312,88 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Widget build(BuildContext context) {
     final p = context.watch<TrackerProvider>();
     final lock = context.watch<LockProvider>();
+    final prefs = context.watch<AppPreferencesProvider>();
+    final lang = prefs.languageCode;
     final theme = Theme.of(context);
+    // ডার্ক মোডে এই স্ক্রিনের হার্ডকোড করা হালকা রঙ (primarySoft,
+    // infoSoft, textSecondary, success) পড়া যেত না — তাই এখানে
+    // brightness দেখে গাঢ় ছায়া বাছা হয়। অন্য স্ক্রিনগুলো এখনো
+    // AppColors-এর হালকা রঙ সরাসরি ব্যবহার করে (সীমা — দেখুন
+    // app_theme.dart-এর AppTheme.dark ডক)।
+    final isDark = theme.brightness == Brightness.dark;
+    final softBg =
+        isDark ? AppColors.darkPrimarySoft : AppColors.primarySoft;
+    final softIcon =
+        isDark ? AppColors.darkPrimaryDark : AppColors.primaryDark;
+    final infoBg = isDark ? AppColors.darkInfoSoft : AppColors.infoSoft;
+    final successColor =
+        isDark ? AppColors.darkSuccess : AppColors.success;
     return Scaffold(
-      appBar: AppBar(title: const Text('ডেটা ও ব্যাকআপ')),
+      appBar: AppBar(title: Text(AppStrings.t('settings_title', lang))),
       body: ListView(
         padding: AppSpacing.page,
         children: [
+          // --- চেহারা ও ভাষা ---
+          Text(AppStrings.t('settings_appearance', lang),
+              style: theme.textTheme.titleLarge),
+          const SizedBox(height: 4),
+          Text(
+            AppStrings.t('settings_appearance_sub', lang),
+            style: theme.textTheme.bodySmall,
+          ),
+          const SizedBox(height: 12),
+          Text(AppStrings.t('settings_language', lang),
+              style: theme.textTheme.titleMedium),
+          const SizedBox(height: 8),
+          SegmentedButton<String>(
+            segments: [
+              ButtonSegment<String>(
+                value: 'bn',
+                label:
+                    Text(AppStrings.t('settings_language_bn', lang)),
+              ),
+              ButtonSegment<String>(
+                value: 'en',
+                label:
+                    Text(AppStrings.t('settings_language_en', lang)),
+              ),
+            ],
+            selected: {lang},
+            onSelectionChanged: (selected) =>
+                prefs.setLanguage(selected.first),
+          ),
+          const SizedBox(height: 16),
+          Text(AppStrings.t('settings_theme', lang),
+              style: theme.textTheme.titleMedium),
+          const SizedBox(height: 8),
+          // তিনটি মান (system/light/dark) — বাইনারি সুইচে
+          // 'system' প্রকাশ করা যায় না বলেই SegmentedButton।
+          SegmentedButton<String>(
+            segments: [
+              ButtonSegment<String>(
+                value: 'system',
+                label:
+                    Text(AppStrings.t('settings_theme_system', lang)),
+                icon: const Icon(Icons.brightness_auto_outlined,
+                    size: 18),
+              ),
+              ButtonSegment<String>(
+                value: 'light',
+                label:
+                    Text(AppStrings.t('settings_theme_light', lang)),
+                icon: const Icon(Icons.light_mode_outlined, size: 18),
+              ),
+              ButtonSegment<String>(
+                value: 'dark',
+                label: Text(AppStrings.t('settings_theme_dark', lang)),
+                icon: const Icon(Icons.dark_mode_outlined, size: 18),
+              ),
+            ],
+            selected: {prefs.themeModeCode},
+            onSelectionChanged: (selected) =>
+                prefs.setThemeModeCode(selected.first),
+          ),
+          const SizedBox(height: 16),
           // --- ডাটাবেজের অবস্থা ---
           Card(
             child: Padding(
@@ -297,11 +405,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     Container(
                       padding: const EdgeInsets.all(10),
                       decoration: BoxDecoration(
-                        color: AppColors.primarySoft,
+                        color: softBg,
                         borderRadius: BorderRadius.circular(12),
                       ),
-                      child: const Icon(Icons.storage_rounded,
-                          color: AppColors.primaryDark),
+                      child: Icon(Icons.storage_rounded,
+                          color: softIcon),
                     ),
                     const SizedBox(width: 12),
                     Expanded(
@@ -335,12 +443,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   if (_lastBackupAt != null) ...[
                     const SizedBox(height: 8),
                     Row(children: [
-                      const Icon(Icons.verified_outlined,
-                          size: 16, color: AppColors.success),
+                      Icon(Icons.verified_outlined,
+                          size: 16, color: successColor),
                       const SizedBox(width: 6),
                       Text('সর্বশেষ ব্যাকআপ: ${Fmt.date(_lastBackupAt!)}',
-                          style: const TextStyle(
-                              color: AppColors.success,
+                          style: TextStyle(
+                              color: successColor,
                               fontWeight: FontWeight.w600)),
                     ]),
                   ],
@@ -446,7 +554,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
           ],
           const SizedBox(height: 16),
-          Text('রিমাইন্ডার (নোটিফিকেশন)',
+          Text(AppStrings.t('settings_reminders', lang),
               style: theme.textTheme.titleLarge),
           const SizedBox(height: 4),
           Text(
@@ -459,25 +567,37 @@ class _SettingsScreenState extends State<SettingsScreen> {
           const SizedBox(height: 8),
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
-            title: const Text('বকেয়া সেটেলমেন্টের সতর্কবার্তা'),
-            subtitle: const Text(
-                'সময় পেরিয়ে যাওয়া সেটেলমেন্ট থাকলে অ্যাপ চালু হলে জানাবে।'),
+            title: Text(
+                AppStrings.t('settings_reminder_overdue', lang)),
+            subtitle: Text(AppStrings.t(
+                'settings_reminder_overdue_sub', lang)),
             value: _notifyOverdue,
             onChanged: (v) => _setNotificationPref(
                 ReminderService.keyOverdueAlerts, v),
           ),
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
-            title: const Text('ব্যাকআপের মনে করিয়ে দেওয়া'),
-            subtitle: const Text(
-                '৭ দিন বা তার বেশি ব্যাকআপ না নিলে মনে করিয়ে দেবে।'),
+            title: Text(
+                AppStrings.t('settings_reminder_backup', lang)),
+            subtitle: Text(AppStrings.t(
+                'settings_reminder_backup_sub', lang)),
             value: _notifyBackup,
             onChanged: (v) => _setNotificationPref(
                 ReminderService.keyBackupReminder, v),
           ),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: Text(
+                AppStrings.t('settings_reminder_target', lang)),
+            subtitle: Text(AppStrings.t(
+                'settings_reminder_target_sub', lang)),
+            value: _notifyTargetDeadline,
+            onChanged: (v) => _setNotificationPref(
+                ReminderService.keyTargetDeadlineReminder, v),
+          ),
           const SizedBox(height: 16),
           Card(
-            color: AppColors.infoSoft,
+            color: infoBg,
             child: Padding(
               padding: AppSpacing.card,
               child: Column(
@@ -511,7 +631,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
             Text(label,
-                style: const TextStyle(color: AppColors.textSecondary)),
+                style: TextStyle(
+                    color: Theme.of(context)
+                        .colorScheme
+                        .onSurfaceVariant)),
             Text(value,
                 style: TextStyle(
                     fontWeight: bold ? FontWeight.w800 : FontWeight.w600)),

@@ -6,6 +6,7 @@ import '../../core/theme/app_theme.dart';
 import '../../data/models/directory.dart';
 import '../../data/providers/tracker_provider.dart';
 import '../../widgets/empty_state.dart';
+import '../../widgets/role_guard.dart';
 import '../../widgets/search_field.dart';
 import 'add_shop_screen.dart';
 
@@ -26,15 +27,54 @@ class _S extends State<ShopsScreen> {
     return found.isEmpty ? 'ব্র্যান্ড নেই' : found.first.name;
   }
 
+  /// দোকান মোছার আগে দেখা হয় এই দোকানে স্টাফ যুক্ত আছে
+  /// কি না। স্টাফ থাকলে মোছা বন্ধ করে দেওয়া হয় — নইলে
+  /// তাদের shopId ঝুলে থাকত (v1.4.0+5-এর ঘাটতি)। স্টাফ
+  /// না সরিয়ে দোকান মোছা যায় না; আগে স্টাফদের অন্য
+  /// দোকানে সরাতে বা তাদের রেকর্ড মুছতে হবে।
   Future<void> _confirmDelete(
       BuildContext context, TrackerProvider p, Shop shop) async {
+    // প্রতিরক্ষামূলক যাচাই — বোতাম নিষ্ক্রিয় থাকলেও হ্যান্ডলার
+    // থেকে মুছতে পারবে না (UI-স্তরের গেট, role_guard দেখুন)।
+    if (!canCurrentUserDelete(context)) {
+      showNoPermissionMessage(context);
+      return;
+    }
+    final linked =
+        p.staff.where((m) => m.shopId == shop.id).toList();
+    if (linked.isNotEmpty) {
+      final shownNames =
+          linked.take(5).map((m) => m.name).join(', ');
+      final extra = linked.length > 5
+          ? ' এবং আরও ${linked.length - 5} জন'
+          : '';
+      await showDialog<void>(
+        context: context,
+        builder: (_) => AlertDialog(
+          title: const Text('এই দোকান মোছা যাবে না'),
+          content: Text(
+            '“${shop.name}”-এ ${linked.length} জন স্টাফ যুক্ত আছে '
+            '($shownNames$extra)।\n\n'
+            'আগে ওই স্টাফদের অন্য দোকানে সরান বা তাদের রেকর্ড '
+            'মুছে ফেলুন, তারপর দোকানটি মুছুন। স্টাফ যুক্ত থাকা '
+            'অবস্থায় দোকান মুছলে তাদের দোকানের তথ্য হারিয়ে যেত।',
+          ),
+          actions: [
+            FilledButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('বুঝেছি'),
+            ),
+          ],
+        ),
+      );
+      return;
+    }
     final ok = await showDialog<bool>(
       context: context,
       builder: (_) => AlertDialog(
         title: const Text('দোকান মুছবেন?'),
-        content: Text('“${shop.name}” মুছে যাবে। এই দোকানের '
-            'স্টাফের রেকর্ড থেকে যাবে, তবে তাদের দোকান আর '
-            'দেখা যাবে না — স্টাফ সম্পাদনা করে নতুন দোকান বসাতে হবে।'),
+        content: Text('“${shop.name}” মুছে যাবে। এই দোকানে কোনো '
+            'স্টাফ যুক্ত নেই।'),
         actions: [
           TextButton(
               onPressed: () => Navigator.pop(context, false),
@@ -116,10 +156,7 @@ class _S extends State<ShopsScreen> {
                   ),
                   isThreeLine:
                       s.phone.isNotEmpty || staffCount > 0,
-                  trailing: IconButton(
-                    icon: const Icon(Icons.delete_outline,
-                        color: Colors.red),
-                    tooltip: 'মুছুন',
+                  trailing: DeleteIconButton(
                     onPressed: () => _confirmDelete(context, p, s),
                   ),
                   onTap: () => Navigator.push(

@@ -24,7 +24,12 @@ extension SettlementStatusX on SettlementStatus {
 /// feeAmount: ব্যাংক/পার্টনার এই জমা থেকে কেটে নেওয়া ফি (থাকলে,
 /// ব্যবহারকারী বসাবেন; ডিফল্ট ০)। bankMatched: ব্যাংক স্টেটমেন্টের
 /// সঙ্গে মিলিয়ে দেখা হয়েছে কি না। clawback: পার্টনার পরে এই
-/// টাকা ফেরত চেয়েছে/কেটে নিয়েছে কি না।
+/// টাকা ফেরত চেয়েছে/কেটে নিয়েছে কি না। documentPath: ব্যাংক
+/// রিসিট স্লিপের ছবি/PDF-এর ফাইলের পথ (Claim-এর documentPath-এর
+/// মতোই)। পথটি settlement_receipts টেবিলের document_path
+/// কলামে (v4) স্থায়ীভাবে জমা হয় — অ্যাপ বন্ধ করে খুললেও
+/// থাকে। (নোট: শুধু ফাইলের পথ জমা হয়, ফাইলটি নিজে কপি
+/// হয় না — ফোন থেকে ফাইলটি মুছলে পথটি আর খুলবে না।)
 class SettlementReceipt {
   final String id;
   final double amount;
@@ -35,6 +40,7 @@ class SettlementReceipt {
   final String feeReason;
   final bool bankMatched;
   final bool clawback;
+  final String documentPath;
 
   const SettlementReceipt({
     required this.id,
@@ -46,6 +52,7 @@ class SettlementReceipt {
     this.feeReason = '',
     this.bankMatched = false,
     this.clawback = false,
+    this.documentPath = '',
   });
 
   SettlementReceipt copyWith({
@@ -57,6 +64,7 @@ class SettlementReceipt {
     String? feeReason,
     bool? bankMatched,
     bool? clawback,
+    String? documentPath,
   }) =>
       SettlementReceipt(
         id: id,
@@ -68,6 +76,7 @@ class SettlementReceipt {
         feeReason: feeReason ?? this.feeReason,
         bankMatched: bankMatched ?? this.bankMatched,
         clawback: clawback ?? this.clawback,
+        documentPath: documentPath ?? this.documentPath,
       );
 
   Map<String, dynamic> toJson() => {
@@ -80,6 +89,7 @@ class SettlementReceipt {
         'feeReason': feeReason,
         'bankMatched': bankMatched,
         'clawback': clawback,
+        'documentPath': documentPath,
       };
 
   factory SettlementReceipt.fromJson(Map<String, dynamic> j) =>
@@ -93,6 +103,7 @@ class SettlementReceipt {
         feeReason: (j['feeReason'] ?? '') as String,
         bankMatched: (j['bankMatched'] ?? false) as bool,
         clawback: (j['clawback'] ?? false) as bool,
+        documentPath: (j['documentPath'] ?? '') as String,
       );
 }
 

@@ -22,6 +22,8 @@
 	<string>$(FLUTTER_BUILD_NAME)</string>
 	<key>CFBundleSignature</key>
 	<string>????</string>
+	<key>NSCameraUsageDescription</key>
+	<string>IMEI স্ক্যান করার জন্য ক্যামেরা প্রয়োজন — ফোনের বাক্স/স্টিকারের বারকোড স্ক্যান করে IMEI নম্বর নেওয়া হয়। Camera is needed to scan the IMEI barcode on the phone box/sticker.</string>
 	<key>CFBundleVersion</key>
 	<string>$(FLUTTER_BUILD_NUMBER)</string>
 	<key>LSRequiresIPhoneOS</key>

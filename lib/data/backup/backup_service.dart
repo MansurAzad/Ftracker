@@ -17,16 +17,16 @@ import '../database/app_database.dart';
 /// দুটোই শেয়ার শিট দিয়ে ডাউনলোড / সেভ / পাঠানো যায়
 /// (Google Drive, WhatsApp, ইমেইল, ফোনের Downloads ইত্যাদি)।
 ///
-/// ফরম্যাট v3: সব টেবিলের ডেটা (দোকান, স্টাফ, রিটেইলার, পলিসি,
-/// অডিট লগ, পার্টনার SLA) + data অংশের SHA-256 checksum।
+/// ফরম্যাট v4: সব টেবিলের ডেটা (ব্যবহারকারী, ক্যাশ বই,
+/// ব্যাংক অ্যাকাউন্ট, সিঙ্ক সংঘাতসহ) + data অংশের SHA-256 checksum।
 /// backup_records রিস্টোর হয় না — সেটি এই ডিভাইসে তৈরি
 /// ব্যাকআপগুলোর মেটাডেটা; ব্যাকআপ ফাইলে সেটি থাকলেও উপেক্ষা
-/// করা হয় (লুপ এড়াতে)। v1 ও v2 ব্যাকআপও চলে — সেগুলোতে
+/// করা হয় (লুপ এড়াতে)। v1, v2 ও v3 ব্যাকআপও চলে — সেগুলোতে
 /// নতুন অংশ না থাকলে খালি ধরা হয়, checksum না থাকলে
 /// checksum যাচাই বাদ যায়।
 class BackupService {
   static const String appId = 'firoza_incentive_tracker';
-  static const int backupFormatVersion = 3;
+  static const int backupFormatVersion = 4;
 
   /// [data] অংশের SHA-256 checksum — ফাইল নষ্ট/বদলে গেলে
   /// রিস্টোরের আগেই ধরা পড়ে। jsonEncode-এর আউটপুটই
@@ -64,10 +64,11 @@ class BackupService {
   }
 
   /// ফাইলটি আসলেই এই অ্যাপের ব্যাকআপ কিনা যাচাই করে।
-  /// v1, v2 ও v3 — তিন সংস্করণের ব্যাকআপই চলে (v1-এ স্টক /
+  /// v1, v2, v3 ও v4 — চার সংস্করণের ব্যাকআপই চলে (v1-এ স্টক /
   /// বিক্রি / কাস্টমার ছিল না, v2-তে দোকান/স্টাফ/রিটেইলার/
-  /// পলিসি/অডিট লগ/SLA ছিল না — সেগুলো ঐচ্ছিক)।
-  /// checksum থাকলে (v3) সেটি মিলিয়ে দেখা হয় — না মিললে
+  /// পলিসি/অডিট লগ/SLA ছিল না, v3-তে ব্যবহারকারী/ক্যাশ বই/
+  /// ব্যাংক অ্যাকাউন্ট/সিঙ্ক সংঘাত ছিল না — সেগুলো ঐচ্ছিক)।
+  /// checksum থাকলে (v3+) সেটি মিলিয়ে দেখা হয় — না মিললে
   /// ফাইলটি নষ্ট/বদলে গেছে ধরে রিস্টোর আটকে যায়।
   static String? validateBackup(Map<String, dynamic> json) {
     if (json['app'] != appId) return 'এটি এই অ্যাপের ব্যাকআপ ফাইল নয়।';
@@ -101,6 +102,18 @@ class BackupService {
       'policies',
       'auditLog',
       'partnerSettings',
+    ]) {
+      if (data.containsKey(key) && data[key] is! List) {
+        return 'ব্যাকআপ ফাইলে "$key" অংশটি নষ্ট।';
+      }
+    }
+    // v4-তে নতুন অংশ — না থাকলে (v1/v2/v3 ব্যাকআপ) চলবে, তবে
+    // থাকলে অবশ্যই List হতে হবে।
+    for (final key in [
+      'users',
+      'cashBookEntries',
+      'bankAccounts',
+      'syncConflicts',
     ]) {
       if (data.containsKey(key) && data[key] is! List) {
         return 'ব্যাকআপ ফাইলে "$key" অংশটি নষ্ট।';

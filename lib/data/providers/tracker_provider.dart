@@ -6,14 +6,18 @@ import '../../core/utils/ids.dart';
 import '../backup/backup_service.dart';
 import '../database/app_database.dart';
 import '../dummy_data.dart';
+import '../models/app_user.dart';
+import '../models/bank_account.dart';
+import '../models/cash_book_entry.dart';
 import '../models/directory.dart';
 import '../models/incentive.dart';
 import '../models/installment_sale.dart';
 import '../models/policy.dart';
 import '../models/stock.dart';
+import '../models/sync_conflict.dart';
 
 /// অ্যাপের সব ডেটার একমাত্র উৎস। সবকিছু একটি SQLite ডাটাবেজে
-/// (`firoza_tracker.db`, স্কিমা v3) সেভ থাকে — অ্যাপ বন্ধ করলেও
+/// (`firoza_tracker.db`, স্কিমা v4) সেভ থাকে — অ্যাপ বন্ধ করলেও
 /// ডেটা থাকে। প্রতিটি পরিবর্তন সঙ্গে সঙ্গে ডাটাবেজে লেখা হয়।
 ///
 /// আচরণ-পরিবর্তন (v1.2.0+3 → 1.3.0):
@@ -37,7 +41,7 @@ class TrackerProvider extends ChangeNotifier {
     _init();
   }
 
-  static const String appVersion = '1.3.0';
+  static const String appVersion = '1.5.0';
 
   /// মার্জ-সময়ের আইডি তৈরিকারক। foundation স্ট্রিমের
   /// আইডি-সহায়ক ফাইলটি এই মার্জে আসেনি (ওই স্ট্রিমের
@@ -97,6 +101,13 @@ class TrackerProvider extends ChangeNotifier {
   List<Retailer> retailers = [];
   List<Policy> policies = [];
 
+  /// ক্যাশ বইয়ের লাইন (জমা/খরচ) — নতুন আগে
+  /// (entry_date DESC, created_at DESC)।
+  List<CashBookEntry> cashBookEntries = [];
+
+  /// দোকানের ব্যাংক অ্যাকাউন্ট — ওপেনিং ব্যালেন্সসহ।
+  List<BankAccount> bankAccounts = [];
+
   /// অডিট লগ — নতুন সারি আগে (created_at DESC)।
   List<AuditLogEntry> auditLog = [];
 
@@ -142,6 +153,8 @@ class TrackerProvider extends ChangeNotifier {
       staff = await db.loadStaff();
       retailers = await db.loadRetailers();
       policies = await db.loadPolicies();
+      cashBookEntries = await db.loadCashBookEntries();
+      bankAccounts = await db.loadBankAccounts();
       auditLog = await db.loadAuditLog();
       partnerSettings = {
         for (final s in await db.loadPartnerSettings())
@@ -195,19 +208,27 @@ class TrackerProvider extends ChangeNotifier {
     return false;
   }
 
+  /// বর্তমান ব্যবহারকারীর নাম — অডিট লগে actor হিসেবে বসে।
+  /// অ্যাপ LockProvider.currentUser থেকে এটি বসায় (যেমন
+  /// main.dart/app.dart-এ); না বসানো থাকলে 'অ্যাডমিন' ধরা হয়।
+  String? currentActor;
+
   /// অডিট লগে একটি সারি যোগ করে — তৈরি/বদল/মোছার হিসাব।
   /// best-effort: লগ লেখা ব্যর্থ হলে মূল লেখা আটকায় না —
   /// error এখানেই ধরা হয়, কখনো throw করে না। মূল লেখা
   /// সফল হওয়ার পরেই ডাকতে হবে (ব্যর্থ লেখার লগ হয় না)।
   /// action: 'create' / 'update' / 'delete'।
+  /// actor: যে ব্যবহারকারী কাজটি করল — না দিলে currentActor,
+  /// সেটিও না থাকলে 'অ্যাডমিন'।
   Future<void> logAction(String entityType, String entityId,
-      String action, String detail) async {
+      String action, String detail,
+      {String? actor}) async {
     final entry = AuditLogEntry(
       id: newId(),
       entityType: entityType,
       entityId: entityId,
       action: action,
-      actor: 'manager',
+      actor: actor ?? currentActor ?? 'অ্যাডমিন',
       detail: detail,
       createdAt: DateTime.now(),
     );
@@ -259,6 +280,8 @@ class TrackerProvider extends ChangeNotifier {
       staff.length +
       retailers.length +
       policies.length +
+      cashBookEntries.length +
+      bankAccounts.length +
       partnerSettings.length +
       auditLog.length;
 
@@ -987,6 +1010,210 @@ class TrackerProvider extends ChangeNotifier {
     await logAction('partner_setting', partnerId, 'delete', '');
   }
 
+  // ---- ক্যাশ বুক ও ব্যাংক অ্যাকাউন্ট (P2-4) ----
+
+  /// একই ক্যালেন্ডার দিন কি না (সময়ের অংশ বাদ দিয়ে)।
+  static bool _sameDay(DateTime a, DateTime b) =>
+      a.year == b.year && a.month == b.month && a.day == b.day;
+
+  /// [date] দিনের সব ক্যাশ বইয়ের লাইন (নতুন আগে)।
+  List<CashBookEntry> entriesForDate(DateTime date) {
+    final list = cashBookEntries
+        .where((e) => _sameDay(e.entryDate, date))
+        .toList()
+      ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+    return list;
+  }
+
+  /// [month] ('yyyy-MM') মাসের সব ক্যাশ বইয়ের লাইন।
+  List<CashBookEntry> entriesForMonth(String month) =>
+      cashBookEntries
+          .where((e) =>
+              '${e.entryDate.year.toString().padLeft(4, '0')}-'
+                      '${e.entryDate.month.toString().padLeft(2, '0')}' ==
+                  month)
+          .toList();
+
+  /// সক্রিয় ব্যাংক অ্যাকাউন্টগুলোর ওপেনিং ব্যালেন্সের মোট।
+  /// অ্যাকাউন্ট না থাকলে ০ — বানানো ব্যালেন্স নয়।
+  int get totalOpeningBalance => bankAccounts
+      .where((a) => a.isActive)
+      .fold(0, (s, a) => s + a.openingBalance);
+
+  /// [date]-র দিনে জমা হওয়া মোট — ব্যাংক ডিপোজিট
+  /// জমা নয়, তাই সবসময় বাদ যায়।
+  int jomaTotalForDate(DateTime date) => entriesForDate(date)
+      .where((e) =>
+          e.type == CashBookEntryType.joma && !e.isBankDeposit)
+      .fold(0, (s, e) => s + e.amount);
+
+  /// [date]-র দিনে খরচের মোট — ব্যাংক ডিপোজিট খরচ নয়,
+  /// তাই সবসময় বাদ যায়।
+  int khorochTotalForDate(DateTime date) => entriesForDate(date)
+      .where((e) =>
+          e.type == CashBookEntryType.khoroch && !e.isBankDeposit)
+      .fold(0, (s, e) => s + e.amount);
+
+  /// [date]-র দিনে ব্যাংক ডিপোজিটের মোট (ধরন নির্বিশেষে)।
+  int bankDepositTotalForDate(DateTime date) => entriesForDate(date)
+      .where((e) => e.isBankDeposit)
+      .fold(0, (s, e) => s + e.amount);
+
+  /// [e] লাইনের তারিখ [date] দিনের সমান বা আগের কি না
+  /// (শুধু তারিখের অংশ ধরে)।
+  static bool _isOnOrBefore(CashBookEntry e, DateTime date) {
+    final d = DateTime(e.entryDate.year, e.entryDate.month,
+        e.entryDate.day);
+    final cutoff = DateTime(date.year, date.month, date.day);
+    return !d.isAfter(cutoff);
+  }
+
+  /// [date] পর্যন্ত (ওই দিনসহ) জমার মোট — ডিপোজিট বাদ।
+  int _jomaUpTo(DateTime date) => cashBookEntries
+      .where((e) =>
+          _isOnOrBefore(e, date) &&
+          e.type == CashBookEntryType.joma &&
+          !e.isBankDeposit)
+      .fold(0, (s, e) => s + e.amount);
+
+  /// [date] পর্যন্ত (ওই দিনসহ) খরচের মোট — ডিপোজিট বাদ।
+  int _khorochUpTo(DateTime date) => cashBookEntries
+      .where((e) =>
+          _isOnOrBefore(e, date) &&
+          e.type == CashBookEntryType.khoroch &&
+          !e.isBankDeposit)
+      .fold(0, (s, e) => s + e.amount);
+
+  /// [date] পর্যন্ত (ওই দিনসহ) ব্যাংক ডিপোজিটের মোট।
+  int _bankDepositsUpTo(DateTime date) => cashBookEntries
+      .where((e) => _isOnOrBefore(e, date) && e.isBankDeposit)
+      .fold(0, (s, e) => s + e.amount);
+
+  /// [date] দিনের শেষে ক্যাশের জের (closing balance)।
+  ///
+  /// সূত্র: ওপেনিং ব্যালেন্স (সক্রিয় অ্যাকাউন্টের মোট)
+  ///   + ওই দিন পর্যন্ত সব জমা − ওই দিন পর্যন্ত সব খরচ।
+  /// জমা/খরচে ব্যাংক ডিপোজিট কখনো ধরা হয় না — ডিপোজিট
+  /// খরচ নয়, টাকা শুধু হাত থেকে ব্যাংকে গেছে।
+  /// includeBankDeposits == true হলে ডিপোজিটও ক্যাশ থেকে
+  /// বেরিয়ে যাওয়া টাকা ধরে জের থেকে বাদ যায় (টাকা ব্যাংকে
+  /// গেছে, হাতে নেই); false (ডিফল্ট) হলে ডিপোজিট জেরে
+  /// কোনো প্রভাব ফেলে না, শুধু আলাদা দেখানো হয়।
+  int dailyClosingBalance(DateTime date,
+      {bool includeBankDeposits = false}) {
+    final base =
+        totalOpeningBalance + _jomaUpTo(date) - _khorochUpTo(date);
+    if (!includeBankDeposits) return base;
+    return base - _bankDepositsUpTo(date);
+  }
+
+  /// [month] মাসে বিভাগ (ব্র্যান্ড id বা 'other') অনুযায়ী
+  /// জমার মোট — ব্যাংক ডিপোজিট বাদ।
+  Map<String, int> monthlyJomaByCategory(String month) {
+    final out = <String, int>{};
+    for (final e in entriesForMonth(month)) {
+      if (e.type != CashBookEntryType.joma || e.isBankDeposit) {
+        continue;
+      }
+      out[e.category] = (out[e.category] ?? 0) + e.amount;
+    }
+    return out;
+  }
+
+  /// [month] মাসে বিভাগ (ব্র্যান্ড id বা 'other') অনুযায়ী
+  /// খরচের মোট — ব্যাংক ডিপোজিট বাদ (খরচ নয়)।
+  Map<String, int> monthlyKhorochByCategory(String month) {
+    final out = <String, int>{};
+    for (final e in entriesForMonth(month)) {
+      if (e.type != CashBookEntryType.khoroch || e.isBankDeposit) {
+        continue;
+      }
+      out[e.category] = (out[e.category] ?? 0) + e.amount;
+    }
+    return out;
+  }
+
+  /// [month] মাসে জমার মোট (ডিপোজিট বাদ)।
+  int monthlyJomaTotal(String month) =>
+      monthlyJomaByCategory(month).values.fold(0, (s, v) => s + v);
+
+  /// [month] মাসে খরচের মোট (ডিপোজিট বাদ)।
+  int monthlyKhorochTotal(String month) =>
+      monthlyKhorochByCategory(month).values.fold(0, (s, v) => s + v);
+
+  /// [month] মাসে ব্যাংক ডিপোজিটের মোট (ধরন নির্বিশেষে)।
+  int monthlyBankDepositTotal(String month) => entriesForMonth(month)
+      .where((e) => e.isBankDeposit)
+      .fold(0, (s, e) => s + e.amount);
+
+  Future<void> addCashBookEntry(CashBookEntry entry) async {
+    if (!await ensureDatabaseAvailable()) return;
+    cashBookEntries.insert(0, entry);
+    notifyListeners();
+    await _persist(() => AppDatabase.instance.saveCashBookEntry(entry));
+    await logAction('cash_book_entry', entry.id, 'create',
+        '${entry.type.labelBn} ${entry.amount}');
+  }
+
+  Future<void> updateCashBookEntry(CashBookEntry entry) async {
+    if (!await ensureDatabaseAvailable()) return;
+    final i = cashBookEntries.indexWhere((e) => e.id == entry.id);
+    if (i >= 0) {
+      cashBookEntries[i] = entry;
+    } else {
+      cashBookEntries.insert(0, entry);
+    }
+    notifyListeners();
+    await _persist(() => AppDatabase.instance.saveCashBookEntry(entry));
+    await logAction('cash_book_entry', entry.id, 'update',
+        '${entry.type.labelBn} ${entry.amount}');
+  }
+
+  Future<void> deleteCashBookEntry(String id) async {
+    if (!await ensureDatabaseAvailable()) return;
+    cashBookEntries.removeWhere((e) => e.id == id);
+    notifyListeners();
+    await _persist(
+        () => AppDatabase.instance.deleteCashBookEntry(id));
+    await logAction('cash_book_entry', id, 'delete', '');
+  }
+
+  Future<void> addBankAccount(BankAccount account) async {
+    if (!await ensureDatabaseAvailable()) return;
+    bankAccounts.add(account);
+    notifyListeners();
+    await _persist(() => AppDatabase.instance.saveBankAccount(account));
+    await logAction('bank_account', account.id, 'create', account.name);
+  }
+
+  Future<void> updateBankAccount(BankAccount account) async {
+    if (!await ensureDatabaseAvailable()) return;
+    final i = bankAccounts.indexWhere((e) => e.id == account.id);
+    if (i >= 0) {
+      bankAccounts[i] = account;
+    } else {
+      bankAccounts.add(account);
+    }
+    notifyListeners();
+    await _persist(() => AppDatabase.instance.saveBankAccount(account));
+    await logAction('bank_account', account.id, 'update', account.name);
+  }
+
+  Future<void> deleteBankAccount(String id) async {
+    if (!await ensureDatabaseAvailable()) return;
+    String removedName = '';
+    for (final a in bankAccounts) {
+      if (a.id == id) {
+        removedName = a.name;
+        break;
+      }
+    }
+    bankAccounts.removeWhere((e) => e.id == id);
+    notifyListeners();
+    await _persist(() => AppDatabase.instance.deleteBankAccount(id));
+    await logAction('bank_account', id, 'delete', removedName);
+  }
+
   // ---- ব্যাকআপ রেকর্ড (মেটাডেটা, P1-10) ----
 
   /// অ্যাপে তৈরি একটি ব্যাকআপ ফাইলের মেটাডেটা সেভ করে।
@@ -1014,6 +1241,9 @@ class TrackerProvider extends ChangeNotifier {
         'staff': staff.map((e) => e.toJson()).toList(),
         'retailers': retailers.map((e) => e.toJson()).toList(),
         'policies': policies.map((e) => e.toJson()).toList(),
+        'cashBookEntries':
+            cashBookEntries.map((e) => e.toJson()).toList(),
+        'bankAccounts': bankAccounts.map((e) => e.toJson()).toList(),
         'auditLog': auditLog.map((e) => e.toJson()).toList(),
         'partnerSettings':
             partnerSettings.values.map((e) => e.toJson()).toList(),
@@ -1023,8 +1253,13 @@ class TrackerProvider extends ChangeNotifier {
   /// আগের ডেটা পুরোপুরি বদলে যায়, ডাটাবেজেও সেভ হয়।
   /// v1 ব্যাকআপে stockItems/sales/customers থাকে না, v1/v2-তে
   /// shops/staff/retailers/policies/auditLog/partnerSettings
-  /// থাকে না — তখন খালি তালিকা ধরা হয়। backupRecords
-  /// রিস্টোর হয় না (এই ডিভাইসের মেটাডেটা অটুট থাকে)।
+  /// থাকে না, v1/v2/v3-তে users/cashBookEntries/bankAccounts/
+  /// syncConflicts থাকে না — তখন খালি তালিকা ধরা হয়।
+  /// backupRecords রিস্টোর হয় না (এই ডিভাইসের মেটাডেটা
+  /// অটুট থাকে)। users ও syncConflicts-এর কোনো ইন-মেমরি
+  /// তালিকা এই প্রোভাইডারে নেই (users LockProvider-এ থাকে)
+  /// — সেগুলো শুধু পার্স করে importAll-এ পাঠানো হয়, যাতে
+  /// ডাটাবেজে রিস্টোর হয়।
   Future<void> restoreFromBackup(Map<String, dynamic> backupJson) async {
     final error = BackupService.validateBackup(backupJson);
     if (error != null) throw FormatException(error);
@@ -1049,6 +1284,13 @@ class TrackerProvider extends ChangeNotifier {
     final newAuditLog = parse('auditLog', AuditLogEntry.fromJson);
     final newPartnerSettings =
         parse('partnerSettings', PartnerSetting.fromJson);
+    // v4-তে নতুন অংশ (v1–v3 ব্যাকআপে না থাকলে খালি তালিকা)।
+    final newUsers = parse('users', AppUser.fromJson);
+    final newCashBookEntries =
+        parse('cashBookEntries', CashBookEntry.fromJson);
+    final newBankAccounts = parse('bankAccounts', BankAccount.fromJson);
+    final newSyncConflicts =
+        parse('syncConflicts', SyncConflict.fromJson);
 
     targets = newTargets;
     incentives = newIncentives;
@@ -1061,6 +1303,8 @@ class TrackerProvider extends ChangeNotifier {
     staff = newStaff;
     retailers = newRetailers;
     policies = newPolicies;
+    cashBookEntries = newCashBookEntries;
+    bankAccounts = newBankAccounts;
     auditLog = newAuditLog;
     partnerSettings = {
       for (final s in newPartnerSettings) s.partnerId: s,
@@ -1082,6 +1326,10 @@ class TrackerProvider extends ChangeNotifier {
         policies: newPolicies,
         auditLog: newAuditLog,
         partnerSettings: newPartnerSettings,
+        users: newUsers,
+        cashBookEntries: newCashBookEntries,
+        bankAccounts: newBankAccounts,
+        syncConflicts: newSyncConflicts,
       );
       // ডাটাবেজে আসলে যা বসলো, মেমরিতে ঠিক তাই পড়া।
       targets = _orderTargets(await AppDatabase.instance.loadTargets());
@@ -1095,6 +1343,9 @@ class TrackerProvider extends ChangeNotifier {
       staff = await AppDatabase.instance.loadStaff();
       retailers = await AppDatabase.instance.loadRetailers();
       policies = await AppDatabase.instance.loadPolicies();
+      cashBookEntries =
+          await AppDatabase.instance.loadCashBookEntries();
+      bankAccounts = await AppDatabase.instance.loadBankAccounts();
       auditLog = await AppDatabase.instance.loadAuditLog();
       partnerSettings = {
         for (final s in await AppDatabase.instance.loadPartnerSettings())

@@ -23,6 +23,7 @@ import '../../core/utils/validators.dart';
 import '../../data/models/installment_sale.dart';
 import '../../data/models/stock.dart';
 import '../../data/providers/tracker_provider.dart';
+import '../scanner/imei_scanner_screen.dart';
 
 /// নতুন বিক্রির ফর্ম — নগদ ও কিস্তি (EMI) দুই ধরনেরই।
 ///
@@ -149,6 +150,47 @@ class _S extends State<AddSaleScreen> {
       selectedStaffId = null;
     });
   }
+  // স্ক্যানার থেকে IMEI এলে ঘরে বসিয়ে ফর্মের আগের
+  // যাচাই ও ডুপ্লিকেট গার্ডই চালানো হয় — হাতে লেখা
+  // ডুপ্লিকেটের মতোই একই ভুল বার্তা দেখায়। স্ক্যান করা
+  // IMEI বাছা স্টক আইটেমের সঙ্গে না মিললে সেই বাছাইও
+  // ছেড়ে দেওয়া হয় (হাতে বদলানোর মতোই)।
+  Future<void> _scanImei() async {
+    final scanned = await Navigator.push<String>(
+      context,
+      MaterialPageRoute(builder: (_) => const ImeiScannerScreen()),
+    );
+    if (scanned == null || !mounted) return;
+    final p = context.read<TrackerProvider>();
+    final value = scanned.trim();
+    setState(() {
+      imei.text = value;
+      imeiFieldError = imeiError(value, required: false);
+      if (selectedStockId != null) {
+        final matches = p.stockItems
+            .where((e) => e.id == selectedStockId)
+            .toList();
+        if (matches.isEmpty || matches.first.imei != value) {
+          selectedStockId = null;
+        }
+      }
+    });
+    if (imeiFieldError != null || value.isEmpty) return;
+    final existing = <String>[
+      ...p.stockItems
+          .where((e) => e.id != selectedStockId)
+          .map((e) => e.imei),
+      ...p.salesRecords.map((e) => e.imei),
+      ...p.installmentSales.map((e) => e.imei),
+    ];
+    if (imeiExists(value, existing)) {
+      setState(() {
+        imeiFieldError = 'এই IMEI আগেই স্টকে/বিক্রিতে আছে';
+        error = 'এই IMEI আগেই স্টকে/বিক্রিতে আছে';
+      });
+    }
+  }
+
   Future<void> _pickSaleDate() async {
     final d = await showDatePicker(
       context: context,
@@ -431,35 +473,48 @@ class _S extends State<AddSaleScreen> {
             },
           ),
           const SizedBox(height: 12),
-          TextField(
-            controller: imei,
-            keyboardType: TextInputType.number,
-            maxLength: 15,
-            decoration: _dec(
-              selectedStockId != null
-                  ? 'IMEI (১৫ সংখ্যা, আবশ্যিক — স্টক থেকে বাছা হয়েছে)'
-                  : 'IMEI (ঐচ্ছিক, মিলিয়ে দেখার জন্য ভালো)',
-            ).copyWith(
-              errorText: imeiFieldError,
-              counterText: '',
-            ),
-            onChanged: (v) {
-              // IMEI হাতে বদলালে বাছা স্টক আইটেমের সঙ্গে আর
-              // না মিললে সেই বাছাই ছেড়ে দেওয়া হয়।
-              if (selectedStockId != null) {
-                final matches = p.stockItems
-                    .where((e) => e.id == selectedStockId)
-                    .toList();
-                if (matches.isEmpty ||
-                    matches.first.imei != v.trim()) {
-                  setState(() => selectedStockId = null);
-                }
-              }
-              final e = imeiError(v, required: false);
-              if (e != imeiFieldError) {
-                setState(() => imeiFieldError = e);
-              }
-            },
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: imei,
+                  keyboardType: TextInputType.number,
+                  maxLength: 15,
+                  decoration: _dec(
+                    selectedStockId != null
+                        ? 'IMEI (১৫ সংখ্যা, আবশ্যিক — স্টক থেকে বাছা হয়েছে)'
+                        : 'IMEI (ঐচ্ছিক, মিলিয়ে দেখার জন্য ভালো)',
+                  ).copyWith(
+                    errorText: imeiFieldError,
+                    counterText: '',
+                  ),
+                  onChanged: (v) {
+                    // IMEI হাতে বদলালে বাছা স্টক আইটেমের সঙ্গে আর
+                    // না মিললে সেই বাছাই ছেড়ে দেওয়া হয়।
+                    if (selectedStockId != null) {
+                      final matches = p.stockItems
+                          .where((e) => e.id == selectedStockId)
+                          .toList();
+                      if (matches.isEmpty ||
+                          matches.first.imei != v.trim()) {
+                        setState(() => selectedStockId = null);
+                      }
+                    }
+                    final e = imeiError(v, required: false);
+                    if (e != imeiFieldError) {
+                      setState(() => imeiFieldError = e);
+                    }
+                  },
+                ),
+              ),
+              const SizedBox(width: 8),
+              OutlinedButton.icon(
+                onPressed: _scanImei,
+                icon: const Icon(Icons.qr_code_scanner),
+                label: const Text('স্ক্যান করুন'),
+              ),
+            ],
           ),
           const SizedBox(height: 12),
           if (p.customers.isNotEmpty) ...[

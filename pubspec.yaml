@@ -1,7 +1,7 @@
 name: firoza_incentive_tracker
 description: Firoza Enterprise - Incentive & Target Tracker with installment (EMI) sale and finance-partner settlement tracking for 8 mobile brands.
 publish_to: 'none'
-version: 1.4.0+5
+version: 1.5.0+6
 environment:
   sdk: '>=3.3.0 <4.0.0'
 dependencies:
@@ -22,6 +22,7 @@ dependencies:
   pdf: ^3.10.0
   excel: ^4.0.0
   flutter_local_notifications: ^17.0.0
+  mobile_scanner: ^5.0.0
 dev_dependencies:
   flutter_test:
     sdk: flutter
@@ -30,3 +31,14 @@ flutter:
   uses-material-design: true
   assets:
     - assets/images/
+  fonts:
+    - family: Hind Siliguri
+      fonts:
+        - asset: assets/fonts/HindSiliguri-Regular.ttf
+          weight: 400
+        - asset: assets/fonts/HindSiliguri-Medium.ttf
+          weight: 500
+        - asset: assets/fonts/HindSiliguri-SemiBold.ttf
+          weight: 600
+        - asset: assets/fonts/HindSiliguri-Bold.ttf
+          weight: 700

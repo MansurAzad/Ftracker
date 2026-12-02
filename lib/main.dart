@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'app.dart';
 import 'data/notifications/reminder_service.dart';
+import 'data/providers/app_preferences_provider.dart';
 import 'data/providers/lock_provider.dart';
 import 'data/providers/tracker_provider.dart';
 
@@ -13,7 +14,16 @@ Future<void> main() async {
   // বাড়তি নিশ্চয়তা, load() idempotent বলে দুবার ডাকলে ক্ষতি নেই।
   final lockProvider = LockProvider();
   await lockProvider.load();
+  // ভাষা ও থিমের পছন্দ প্রথম ফ্রেমের আগেই পড়ে নেওয়া হয়, যাতে
+  // অ্যাপ খুলেই ঠিক ভাষা/থিমে দেখায় — হালকা থিমে এক ঝলক
+  // দেখা দিয়ে পরে গাঢ় না হয়।
+  final appPreferencesProvider = AppPreferencesProvider();
+  await appPreferencesProvider.load();
   final trackerProvider = TrackerProvider();
+  // অডিট লগে actor: শুরুতে বর্তমান ব্যবহারকারীর নাম।
+  // ব্যবহারকারী বদলালে/আনলক করলে app.dart-এ আবার বসানো হয়
+  // (LockProvider notify করলে app.dart আবার আঁকা হয়)।
+  trackerProvider.currentActor = lockProvider.currentUser?.name;
   // রিমাইন্ডার (স্থানীয় নোটিফিকেশন) চালুর আগেই তৈরি করা
   // হয় — ব্যর্থ হলে অ্যাপ আটকাবে না, শুধু নোটিফিকেশন বন্ধ
   // থাকবে।
@@ -26,6 +36,8 @@ Future<void> main() async {
     MultiProvider(
       providers: [
         ChangeNotifierProvider<LockProvider>.value(value: lockProvider),
+        ChangeNotifierProvider<AppPreferencesProvider>.value(
+            value: appPreferencesProvider),
         ChangeNotifierProvider<TrackerProvider>.value(
             value: trackerProvider),
       ],

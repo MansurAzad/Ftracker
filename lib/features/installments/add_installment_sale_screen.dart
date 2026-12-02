@@ -10,6 +10,7 @@ import '../../core/utils/validators.dart';
 import '../../data/models/installment_sale.dart';
 import '../../data/models/stock.dart';
 import '../../data/providers/tracker_provider.dart';
+import '../scanner/imei_scanner_screen.dart';
 
 /// নতুন কিস্তি-বিক্রি যোগ করার ফর্ম।
 /// ব্র্যান্ড বাছলে ওই ব্র্যান্ডের যাচাই করা পার্টনার আগে আসে।
@@ -106,6 +107,38 @@ class _S extends State<AddInstallmentSaleScreen> {
       partnerId = partners.first.id;
     });
     _autoFillExpectedDate();
+  }
+
+  // স্ক্যানার থেকে IMEI এলে ঘরে বসিয়ে ফর্মের আগের
+  // যাচাই ও ডুপ্লিকেট গার্ডই চালানো হয় — হাতে লেখা
+  // ডুপ্লিকেটের মতোই একই ভুল বার্তা দেখায়।
+  Future<void> _scanImei() async {
+    final scanned = await Navigator.push<String>(
+      context,
+      MaterialPageRoute(builder: (_) => const ImeiScannerScreen()),
+    );
+    if (scanned == null || !mounted) return;
+    final p = context.read<TrackerProvider>();
+    final value = scanned.trim();
+    setState(() {
+      imei.text = value;
+      imeiFieldError = imeiError(value, required: false);
+    });
+    if (imeiFieldError != null || value.isEmpty) return;
+    final existing = <String>[
+      ...p.stockItems
+          .where((e) =>
+              e.status == StockStatus.inStock ||
+              e.status == StockStatus.sold)
+          .map((e) => e.imei),
+      ...p.installmentSales.map((e) => e.imei),
+    ];
+    if (imeiExists(value, existing)) {
+      setState(() {
+        imeiFieldError = 'এই IMEI আগেই স্টকে/বিক্রিতে আছে';
+        error = 'এই IMEI আগেই স্টকে/বিক্রিতে আছে';
+      });
+    }
   }
 
   Future<void> _pickSaleDate() async {
@@ -332,21 +365,34 @@ class _S extends State<AddInstallmentSaleScreen> {
           const SizedBox(height: 12),
           TextField(controller: model, decoration: _dec('মডেল')),
           const SizedBox(height: 12),
-          TextField(
-            controller: imei,
-            keyboardType: TextInputType.number,
-            maxLength: 15,
-            decoration:
-                _dec('IMEI (ঐচ্ছিক, মিলিয়ে দেখার জন্য ভালো)').copyWith(
-              errorText: imeiFieldError,
-              counterText: '',
-            ),
-            onChanged: (v) {
-              final e = imeiError(v, required: false);
-              if (e != imeiFieldError) {
-                setState(() => imeiFieldError = e);
-              }
-            },
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: imei,
+                  keyboardType: TextInputType.number,
+                  maxLength: 15,
+                  decoration: _dec('IMEI (ঐচ্ছিক, মিলিয়ে দেখার জন্য ভালো)')
+                      .copyWith(
+                    errorText: imeiFieldError,
+                    counterText: '',
+                  ),
+                  onChanged: (v) {
+                    final e = imeiError(v, required: false);
+                    if (e != imeiFieldError) {
+                      setState(() => imeiFieldError = e);
+                    }
+                  },
+                ),
+              ),
+              const SizedBox(width: 8),
+              OutlinedButton.icon(
+                onPressed: _scanImei,
+                icon: const Icon(Icons.qr_code_scanner),
+                label: const Text('স্ক্যান করুন'),
+              ),
+            ],
           ),
           const SizedBox(height: 12),
           Row(children: [

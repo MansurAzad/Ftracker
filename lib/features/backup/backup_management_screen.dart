@@ -12,6 +12,7 @@ import '../../core/utils/ids.dart';
 import '../../data/backup/backup_service.dart';
 import '../../data/database/app_database.dart';
 import '../../data/models/policy.dart';
+import '../../data/providers/lock_provider.dart';
 import '../../data/providers/tracker_provider.dart';
 import '../../widgets/empty_state.dart';
 
@@ -190,6 +191,12 @@ class _S extends State<BackupManagementScreen> {
     });
   }
 
+  /// ব্যাকআপ রেকর্ড মোছা — রেকর্ডের সঙ্গে ফোনের backups
+  /// ফোল্ডারে থাকা আসল ফাইলটিও মোছা হয় (v1.4.0+5-এ শুধু
+  /// রেকর্ড মুছত, ফাইল থেকে যেত)। ফাইলের পথ রেকর্ড তৈরির
+  /// সময়ের মতোই বের করা হয়: BackupService.backupDir() +
+  /// fileName (checksum যাচাই _verifyOne-এ একই পথ ব্যবহার করে)।
+  /// ফাইল আগেই না থাকলে রেকর্ড মোছা তবুও সফল হয়।
   Future<void> _deleteRecord(
       TrackerProvider p, BackupRecord r) async {
     final ok = await showDialog<bool>(
@@ -197,9 +204,9 @@ class _S extends State<BackupManagementScreen> {
       builder: (ctx) => AlertDialog(
         title: const Text('ব্যাকআপ রেকর্ড মুছে ফেলবেন?'),
         content: Text(
-          '“${r.fileName}” রেকর্ডটি তালিকা থেকে মুছে যাবে।\n'
-          'নোট: ফোনের backups ফোল্ডারে থাকা ফাইলটি নিজে থেকে '
-          'মোছা হবে না — শুধু এই তালিকার রেকর্ডটি মুছবে।',
+          '“${r.fileName}” রেকর্ডটি তালিকা থেকে মুছে যাবে, আর '
+          'ফোনের backups ফোল্ডারে থাকা ফাইলটিও মুছে যাবে।\n'
+          'এই ব্যাকআপ দিয়ে পরে আর রিস্টোর করা যাবে না।',
         ),
         actions: [
           TextButton(
@@ -215,6 +222,23 @@ class _S extends State<BackupManagementScreen> {
     );
     if (ok != true || !mounted) return;
     await _run(() async {
+      // আগে ফাইল মোছা হয়; ফাইল না থাকলে বা মোছা না গেলেও
+      // রেকর্ড মোছা হয় — তবে কী হয়েছে তা টোস্টে জানানো হয়।
+      var fileDeleted = false;
+      var fileWasMissing = false;
+      String? fileError;
+      try {
+        final dir = await BackupService.backupDir();
+        final file = File('${dir.path}/${r.fileName}');
+        if (await file.exists()) {
+          await file.delete();
+          fileDeleted = true;
+        } else {
+          fileWasMissing = true;
+        }
+      } catch (e) {
+        fileError = '$e';
+      }
       // provider-এ রেকর্ড মোছার মেথড নেই — ডাটাবেজ থেকে
       // সরাসরি মোছা হয়, আর মেমরির তালিকা থেকেও সরানো হয়।
       await AppDatabase.instance.deleteBackupRecord(r.id);
@@ -222,7 +246,14 @@ class _S extends State<BackupManagementScreen> {
       if (mounted) {
         setState(() => _statuses.remove(r.id));
       }
-      _toast('ব্যাকআপ রেকর্ড মুছে ফেলা হয়েছে');
+      if (fileDeleted) {
+        _toast('ব্যাকআপ রেকর্ড ও ফাইল — দুটোই মুছে ফেলা হয়েছে');
+      } else if (fileWasMissing) {
+        _toast('ফাইলটি আগেই ছিল না — শুধু রেকর্ডটি মুছে ফেলা হয়েছে');
+      } else {
+        _toast('রেকর্ড মুছে ফেলা হয়েছে, কিন্তু ফাইলটি মোছা যায়নি: '
+            '$fileError');
+      }
     });
   }
 
@@ -266,6 +297,12 @@ class _S extends State<BackupManagementScreen> {
     if (ok != true || !mounted) return;
     await _run(() async {
       await p.restoreFromBackup(json!);
+      // রিস্টোরে users টেবিলও বদলে যায় — LockProvider-এর
+      // ব্যবহারকারী তালিকা আবার পড়া হয়, যাতে লক স্ক্রিন ও
+      // ভূমিকার গেটগুলো নতুন তালিকা দেখায়। (নোট: রিস্টোর
+      // করা ব্যবহারকারীদের PIN থাকলে অ্যাপ আবার লক হয় —
+      // নতুন তালিকা দিয়েই আনলক করতে হবে।)
+      if (mounted) await context.read<LockProvider>().load();
       _toast('রিস্টোর সম্পন্ন হয়েছে — সব ডেটা ব্যাকআপ থেকে এসেছে');
     });
   }

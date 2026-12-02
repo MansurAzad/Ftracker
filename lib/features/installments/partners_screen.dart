@@ -1,5 +1,9 @@
+import 'dart:io';
+
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:share_plus/share_plus.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/constants/brands.dart';
 import '../../core/constants/finance_partners.dart';
@@ -39,6 +43,93 @@ class _PartnersScreenState extends State<PartnersScreen> {
         PartnerVerification.notFound => Colors.red,
         PartnerVerification.notEmi => Colors.red,
       };
+
+  /// সংরক্ষিত ডকুমেন্ট খোলে — ছবি হলে ডায়ালগে দেখায়,
+  /// PDF/অন্য ফাইল হলে শেয়ার শিট দিয়ে খোলা/পাঠানো যায়।
+  /// ফাইলটি ফোনে না থাকলে জানিয়ে দেয়।
+  /// (claims_screen.dart-এর _openDocument-এর মতোই।)
+  Future<void> _openDocument(BuildContext context, String path) async {
+    final file = File(path);
+    if (!await file.exists()) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+              content: Text('ডকুমেন্ট ফাইলটি ফোনে পাওয়া যায়নি')),
+        );
+      }
+      return;
+    }
+    final ext = path.split('.').last.toLowerCase();
+    const imageExts = {'jpg', 'jpeg', 'png', 'gif', 'webp'};
+    if (imageExts.contains(ext)) {
+      await showDialog<void>(
+        context: context,
+        builder: (dCtx) => AlertDialog(
+          title: Text(path.split('/').last),
+          content: Image.file(file),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dCtx),
+              child: const Text('বন্ধ করুন'),
+            ),
+            FilledButton.icon(
+              onPressed: () {
+                Navigator.pop(dCtx);
+                Share.shareXFiles([XFile(path)]);
+              },
+              icon: const Icon(Icons.share_outlined, size: 18),
+              label: const Text('শেয়ার করুন'),
+            ),
+          ],
+        ),
+      );
+    } else {
+      await Share.shareXFiles([XFile(path)]);
+    }
+  }
+
+  /// পার্টনারের চুক্তির ডকুমেন্ট (ছবি/PDF) সংযুক্ত করে —
+  /// add_claim_screen.dart-এর _pickDocument-এর মতোই
+  /// file_picker দিয়ে jpg/jpeg/png/pdf বাছা হয়, আর পথটি
+  /// PartnerSetting.documentPath-এ রাখা হয় — ডাটাবেজের
+  /// document_path কলামে (v4) স্থায়ীভাবে জমা হয়। SLA/নোট
+  /// আগের মতোই থাকে — শুধু ডকুমেন্ট বদলায়।
+  Future<void> _attachDocument(FinancePartnerInfo partner) async {
+    final result = await FilePicker.platform.pickFiles(
+      type: FileType.custom,
+      allowedExtensions: ['jpg', 'jpeg', 'png', 'pdf'],
+    );
+    if (result == null || result.files.isEmpty) return;
+    final path = result.files.single.path;
+    if (path == null || path.isEmpty || !mounted) return;
+    final provider = context.read<TrackerProvider>();
+    final current = provider.partnerSettings[partner.id];
+    await provider.savePartnerSetting(PartnerSetting(
+      partnerId: partner.id,
+      slaDays: current?.slaDays,
+      note: current?.note ?? '',
+      documentPath: path,
+    ));
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('চুক্তির ডকুমেন্ট সংযুক্ত হয়েছে')),
+      );
+    }
+  }
+
+  /// সংযুক্ত চুক্তির ডকুমেন্ট সরায়। SLA বা নোট কিছুই না
+  /// থাকলে সেটিংটাই মুছে ফেলা হয় (খালি সেটিং রাখা হয় না)।
+  Future<void> _removeDocument(FinancePartnerInfo partner) async {
+    final provider = context.read<TrackerProvider>();
+    final current = provider.partnerSettings[partner.id];
+    if (current == null) return;
+    if (current.slaDays == null && current.note.isEmpty) {
+      await provider.removePartnerSetting(partner.id);
+    } else {
+      await provider.savePartnerSetting(
+          current.copyWith(documentPath: ''));
+    }
+  }
 
   /// SLA দিন + নোট বদলানোর ডায়ালগ। খালি রাখলে SLA সেট করা
   /// হয়নি বলে ধরা হয় (null) — বানানো মান বসানো হয় না।
@@ -110,13 +201,18 @@ class _PartnersScreenState extends State<PartnersScreen> {
                   }
                 }
                 final note = noteController.text.trim();
-                if (days == null && note.isEmpty) {
+                // চুক্তির ডকুমেন্ট থাকলে সেটা রেখেই সেভ হয়; SLA
+                // আর নোট — দুটোই খালি আর ডকুমেন্টও না থাকলে
+                // তবেই সেটিংটি মুছে ফেলা হয়।
+                final docPath = current?.documentPath ?? '';
+                if (days == null && note.isEmpty && docPath.isEmpty) {
                   provider.removePartnerSetting(partner.id);
                 } else {
                   provider.savePartnerSetting(PartnerSetting(
                     partnerId: partner.id,
                     slaDays: days,
                     note: note,
+                    documentPath: docPath,
                   ));
                 }
                 Navigator.pop(ctx, true);
@@ -284,6 +380,88 @@ class _PartnersScreenState extends State<PartnersScreen> {
                                       color: AppColors.textSecondary,
                                       fontSize: 13)),
                             ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+                    Container(
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: Colors.orange.shade50,
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              const Icon(Icons.attach_file_outlined,
+                                  color: AppColors.primary),
+                              const SizedBox(width: 8),
+                              const Expanded(
+                                child: Text('চুক্তির ডকুমেন্ট (ঐচ্ছিক)',
+                                    style: TextStyle(
+                                        fontWeight: FontWeight.w700)),
+                              ),
+                              TextButton.icon(
+                                onPressed: () => _attachDocument(e),
+                                icon: const Icon(
+                                    Icons.upload_file_outlined,
+                                    size: 16),
+                                label: Text(
+                                    (setting?.documentPath ?? '').isEmpty
+                                        ? 'ফাইল বাছুন'
+                                        : 'বদলান'),
+                              ),
+                            ],
+                          ),
+                          if ((setting?.documentPath ?? '').isNotEmpty) ...[
+                            const SizedBox(height: 4),
+                            Row(
+                              children: [
+                                const Icon(Icons.description_outlined,
+                                    size: 16,
+                                    color: AppColors.textSecondary),
+                                const SizedBox(width: 6),
+                                Expanded(
+                                  child: Text(
+                                    setting!.documentPath.split('/').last,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(
+                                        color: AppColors.textSecondary),
+                                  ),
+                                ),
+                                IconButton(
+                                  tooltip: 'ডকুমেন্ট দেখুন',
+                                  icon: const Icon(
+                                      Icons.visibility_outlined,
+                                      size: 20),
+                                  onPressed: () => _openDocument(
+                                      context, setting.documentPath),
+                                ),
+                                IconButton(
+                                  tooltip: 'ডকুমেন্ট সরান',
+                                  icon: const Icon(Icons.close,
+                                      color: AppColors.danger, size: 18),
+                                  onPressed: () => _removeDocument(e),
+                                ),
+                              ],
+                            ),
+                          ] else
+                            const Text(
+                              'চুক্তির ছবি বা PDF এখানে সংযুক্ত করা যায়।',
+                              style: TextStyle(
+                                  color: AppColors.textSecondary,
+                                  fontSize: 12),
+                            ),
+                          const SizedBox(height: 4),
+                          const Text(
+                            'নোট: শুধু ফাইলের পথ জমা হয় — ফোন থেকে '
+                            'ফাইলটি মুছলে সংযুক্তি আর খুলবে না।',
+                            style: TextStyle(
+                                color: AppColors.textSecondary,
+                                fontSize: 11),
+                          ),
                         ],
                       ),
                     ),

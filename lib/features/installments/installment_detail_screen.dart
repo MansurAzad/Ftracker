@@ -1,11 +1,16 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
+import 'package:share_plus/share_plus.dart';
 import '../../core/theme/app_theme.dart';
 import 'package:provider/provider.dart';
 import '../../core/constants/brands.dart';
 import '../../core/constants/finance_partners.dart';
 import '../../core/utils/formatters.dart';
 import '../../data/providers/tracker_provider.dart';
+import '../../data/receipts/sale_receipt.dart';
 import '../../widgets/installment_card.dart';
+import '../../widgets/role_guard.dart';
 import 'edit_installment_sale_screen.dart';
 import 'partners_screen.dart';
 import 'record_receipt_screen.dart';
@@ -15,6 +20,49 @@ import 'record_receipt_screen.dart';
 class InstallmentDetailScreen extends StatelessWidget {
   final String saleId;
   const InstallmentDetailScreen({super.key, required this.saleId});
+
+  /// সংরক্ষিত ডকুমেন্ট খোলে — ছবি হলে ডায়ালগে দেখায়,
+  /// PDF/অন্য ফাইল হলে শেয়ার শিট দিয়ে খোলা/পাঠানো যায়।
+  /// (claims_screen.dart-এর _openDocument-এর মতোই।)
+  Future<void> _openDocument(BuildContext context, String path) async {
+    final file = File(path);
+    if (!await file.exists()) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+              content: Text('ডকুমেন্ট ফাইলটি ফোনে পাওয়া যায়নি')),
+        );
+      }
+      return;
+    }
+    final ext = path.split('.').last.toLowerCase();
+    const imageExts = {'jpg', 'jpeg', 'png', 'gif', 'webp'};
+    if (imageExts.contains(ext)) {
+      await showDialog<void>(
+        context: context,
+        builder: (dCtx) => AlertDialog(
+          title: Text(path.split('/').last),
+          content: Image.file(file),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dCtx),
+              child: const Text('বন্ধ করুন'),
+            ),
+            FilledButton.icon(
+              onPressed: () {
+                Navigator.pop(dCtx);
+                Share.shareXFiles([XFile(path)]);
+              },
+              icon: const Icon(Icons.share_outlined, size: 18),
+              label: const Text('শেয়ার করুন'),
+            ),
+          ],
+        ),
+      );
+    } else {
+      await Share.shareXFiles([XFile(path)]);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -28,6 +76,9 @@ class InstallmentDetailScreen extends StatelessWidget {
       );
     }
     final sale = matches.first;
+    // মোছা — শুধু অ্যাডমিন ও ম্যানেজার; স্টাফের কাছে মুছুন
+    // বোতাম নিষ্ক্রিয় থাকে, টুলটিপে বাংলায় কারণ দেখায়।
+    final canDelete = canCurrentUserDelete(context);
     final brand = kBrands.firstWhere(
       (b) => b.id == sale.brandId,
       orElse: () => kBrands.first,
@@ -66,9 +117,16 @@ class InstallmentDetailScreen extends StatelessWidget {
             ),
           ),
           IconButton(
-            tooltip: 'বিক্রিটি মুছুন',
+            tooltip: canDelete
+                ? 'বিক্রিটি মুছুন'
+                : 'মুছতে অ্যাডমিন বা ম্যানেজার হতে হবে',
             icon: const Icon(Icons.delete_outline),
-            onPressed: () async {
+            onPressed: canDelete
+                ? () async {
+                    if (!canCurrentUserDelete(context)) {
+                      showNoPermissionMessage(context);
+                      return;
+                    }
               final ok = await showDialog<bool>(
                 context: context,
                 builder: (_) => AlertDialog(
@@ -93,7 +151,8 @@ class InstallmentDetailScreen extends StatelessWidget {
                     .removeInstallmentSale(sale.id);
                 Navigator.pop(context);
               }
-            },
+                  }
+                : null,
           ),
         ],
       ),
@@ -191,6 +250,15 @@ class InstallmentDetailScreen extends StatelessWidget {
             'পেমেন্ট ও কোম্পানির ব্যাংক জমা।',
             style: TextStyle(color: AppColors.textSecondary, fontSize: 12),
           ),
+          const SizedBox(height: 16),
+          FilledButton.icon(
+            onPressed: () => SaleReceipt.showShareSheet(
+              context,
+              SaleReceipt.forEmiSale(sale: sale),
+            ),
+            icon: const Icon(Icons.receipt_outlined, size: 18),
+            label: const Text('রসিদ'),
+          ),
           const SizedBox(height: 20),
           Row(
             children: [
@@ -233,39 +301,61 @@ class InstallmentDetailScreen extends StatelessWidget {
                         '${r.feeAmount > 0 ? '\nফি/কাটা: ${Fmt.taka(r.feeAmount)}${r.feeReason.isNotEmpty ? ' (${r.feeReason})' : ''}' : ''}'
                         '${r.bankMatched ? '\nব্যাংক স্টেটমেন্টের সঙ্গে মিলেছে' : ''}'
                         '${r.clawback ? '\nক্লব্যাক / ফেরত চাওয়া হয়েছে' : ''}'
-                        '${r.note.isNotEmpty ? '\n${r.note}' : ''}'),
-                    trailing: IconButton(
-                      tooltip: 'রিসিটটি মুছুন',
-                      icon: const Icon(Icons.delete_outline),
-                      onPressed: () async {
-                        // বিক্রি মোছার মতোই রিসিট মোছার আগেও
-                        // নিশ্চিতকরণ ডায়ালগ দেখানো হয়।
-                        final ok = await showDialog<bool>(
-                          context: context,
-                          builder: (_) => AlertDialog(
-                            title: const Text('রিসিটটি মুছে ফেলবেন?'),
-                            content: Text(
-                                'এই ${Fmt.taka(r.amount)} টাকার ব্যাংক '
-                                'রিসিট মুছে যাবে — মোট প্রাপ্তি ও '
-                                'বাকি হিসাব আবার আপডেট হবে।'),
-                            actions: [
-                              TextButton(
-                                  onPressed: () =>
-                                      Navigator.pop(context, false),
-                                  child: const Text('না')),
-                              FilledButton(
-                                  onPressed: () =>
-                                      Navigator.pop(context, true),
-                                  child: const Text('মুছুন')),
-                            ],
+                        '${r.note.isNotEmpty ? '\n${r.note}' : ''}'
+                        '${r.documentPath.isNotEmpty ? '\nস্লিপ সংযুক্ত আছে: ${r.documentPath.split('/').last}' : ''}'),
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (r.documentPath.isNotEmpty)
+                          IconButton(
+                            tooltip: 'স্লিপ দেখুন',
+                            icon: const Icon(
+                                Icons.attach_file_outlined),
+                            onPressed: () =>
+                                _openDocument(context, r.documentPath),
                           ),
-                        );
-                        if (ok == true && context.mounted) {
-                          context
-                              .read<TrackerProvider>()
-                              .removeSettlementReceipt(sale.id, r.id);
-                        }
-                      },
+                        IconButton(
+                          tooltip: canDelete
+                              ? 'রিসিটটি মুছুন'
+                              : 'মুছতে অ্যাডমিন বা ম্যানেজার হতে হবে',
+                          icon: const Icon(Icons.delete_outline),
+                          onPressed: canDelete
+                              ? () async {
+                                  if (!canCurrentUserDelete(context)) {
+                                    showNoPermissionMessage(context);
+                                    return;
+                                  }
+                            // বিক্রি মোছার মতোই রিসিট মোছার আগেও
+                            // নিশ্চিতকরণ ডায়ালগ দেখানো হয়।
+                            final ok = await showDialog<bool>(
+                              context: context,
+                              builder: (_) => AlertDialog(
+                                title: const Text('রিসিটটি মুছে ফেলবেন?'),
+                                content: Text(
+                                    'এই ${Fmt.taka(r.amount)} টাকার ব্যাংক '
+                                    'রিসিট মুছে যাবে — মোট প্রাপ্তি ও '
+                                    'বাকি হিসাব আবার আপডেট হবে।'),
+                                actions: [
+                                  TextButton(
+                                      onPressed: () =>
+                                          Navigator.pop(context, false),
+                                      child: const Text('না')),
+                                  FilledButton(
+                                      onPressed: () =>
+                                          Navigator.pop(context, true),
+                                      child: const Text('মুছুন')),
+                                ],
+                              ),
+                            );
+                            if (ok == true && context.mounted) {
+                              context
+                                  .read<TrackerProvider>()
+                                  .removeSettlementReceipt(sale.id, r.id);
+                            }
+                                }
+                              : null,
+                        ),
+                      ],
                     ),
                   ),
                 )),

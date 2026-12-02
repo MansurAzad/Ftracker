@@ -25,7 +25,15 @@ class ReminderService {
   /// Settings-এ ব্যবহৃত টগলের কী — একই কী এখানে পড়া হয়।
   static const String keyOverdueAlerts = 'notify_overdue';
   static const String keyBackupReminder = 'notify_backup';
-  static const String keyTargetNudge = 'notify_target';
+
+  /// টার্গেটের সময়সীমার মনে করিয়ে দেওয়ার টগলের কী —
+  /// Settings স্ক্রিনে এই কী-তেই লেখা হয়, এখানে পড়া হয়।
+  /// ডিফল্ট চালু (কী না থাকলে [_enabled] true ধরে)।
+  static const String keyTargetDeadlineReminder =
+      'target_deadline_reminder';
+
+  /// পুরোনো নাম — একই কী-র উপনাম, যাতে আগের কোড ভাঙে না।
+  static const String keyTargetNudge = keyTargetDeadlineReminder;
 
   /// ব্যাকআপ কত দিন না নিলে মনে করিয়ে দেবে (ব্যবহারকারী
   /// বদলাতে চাইলে এখানকার সংখ্যাটাই বদলাতে হবে)।
@@ -151,7 +159,7 @@ class ReminderService {
   static Future<void> checkTargetDeadlineAndNotify(
       TrackerProvider provider) async {
     try {
-      if (!await _enabled(keyTargetNudge)) return;
+      if (!await _enabled(keyTargetDeadlineReminder)) return;
       final now = DateTime.now();
       final lastDay = DateTime(now.year, now.month + 1, 0).day;
       final daysLeft = lastDay - now.day;

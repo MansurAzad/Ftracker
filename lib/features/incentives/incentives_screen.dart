@@ -9,6 +9,7 @@ import '../../data/models/incentive.dart';
 import '../../data/providers/tracker_provider.dart';
 import '../../core/utils/formatters.dart';
 import '../../widgets/empty_state.dart';
+import '../../widgets/role_guard.dart';
 import 'add_incentive_screen.dart';
 
 /// ইনসেনটিভ নিয়মের তালিকা — ধরন অনুযায়ী ফিল্টার
@@ -104,6 +105,12 @@ class _S extends State<IncentivesScreen> {
   }
 
   Future<void> _delete(IncentiveRule rule) async {
+    // প্রতিরক্ষামূলক যাচাই — বোতাম নিষ্ক্রিয় থাকলেও হ্যান্ডলার
+    // থেকে মুছতে পারবে না (UI-স্তরের গেট, role_guard দেখুন)।
+    if (!canCurrentUserDelete(context)) {
+      showNoPermissionMessage(context);
+      return;
+    }
     final ok = await showDialog<bool>(
       context: context,
       builder: (_) => AlertDialog(
@@ -136,6 +143,9 @@ class _S extends State<IncentivesScreen> {
   @override
   Widget build(BuildContext context) {
     final p = context.watch<TrackerProvider>();
+    // মোছা — শুধু অ্যাডমিন ও ম্যানেজার; স্টাফের কাছে মুছুন
+    // বোতাম নিষ্ক্রিয় থাকে, টুলটিপে বাংলায় কারণ দেখায়।
+    final canDelete = canCurrentUserDelete(context);
     final all = p.incentives;
     final shown = _filter == null
         ? all
@@ -232,10 +242,14 @@ class _S extends State<IncentivesScreen> {
                                       ),
                                     ),
                                     IconButton(
-                                      tooltip: 'মুছুন',
+                                      tooltip: canDelete
+                                          ? 'মুছুন'
+                                          : 'মুছতে অ্যাডমিন বা ম্যানেজার হতে হবে',
                                       icon: const Icon(
                                           Icons.delete_outline),
-                                      onPressed: () => _delete(e),
+                                      onPressed: canDelete
+                                          ? () => _delete(e)
+                                          : null,
                                     ),
                                   ],
                                 ),

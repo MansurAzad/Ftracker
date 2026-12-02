@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import 'core/l10n/app_strings.dart';
 import 'core/theme/app_theme.dart';
+import 'data/providers/app_preferences_provider.dart';
 import 'data/providers/lock_provider.dart';
 import 'data/providers/tracker_provider.dart';
 import 'features/brands/brands_screen.dart';
@@ -78,24 +80,47 @@ class _S extends State<FirozaApp> with WidgetsBindingObserver {
   Widget build(BuildContext context) {
     final loading = context.watch<TrackerProvider>().isLoading;
     final lock = context.watch<LockProvider>();
+    // ভাষা/থিমের পছন্দ বদলালে এই watch-এর কারণে MaterialApp
+    // আবার আঁকা হয় — ট্যাবের লেবেল আর থিম সঙ্গে সঙ্গে বদলায়।
+    final prefs = context.watch<AppPreferencesProvider>();
+    final lang = prefs.languageCode;
+    // লোডিং লেখার রঙ: এই build-এর context MaterialApp-এর
+    // উপরে, তাই Theme.of(context) এখানে অ্যাপের থিম দেবে না —
+    // থিম মোড + ফোনের brightness দেখে হাতে রঙ বাছা হয়।
+    final isDark = prefs.themeMode == ThemeMode.dark ||
+        (prefs.themeMode == ThemeMode.system &&
+            MediaQuery.platformBrightnessOf(context) == Brightness.dark);
+    final loadingTextColor =
+        isDark ? AppColors.darkTextSecondary : AppColors.textSecondary;
     // PIN অবস্থা এখনো পড়া হয়নি বা ডেটা লোড হচ্ছে — স্পিনার।
     // PIN সেট থাকলে আর আনলক না হলে লক স্ক্রিন; নইলে ৫টি ট্যাব।
     final locked = lock.loaded && lock.pinSet && !lock.unlocked;
+    // অডিট লগে actor: বর্তমান ব্যবহারকারীর নাম — ব্যবহারকারী
+    // বদলালে বা আনলক করলে LockProvider notify করে, আর এই
+    // build আবার চলে বলে নামটি সঙ্গে সঙ্গে হালনাগাদ হয়।
+    // শুধু একটি String ফিল্ড বসানো হয় — notify হয় না, তাই
+    // rebuild লুপ হয় না।
+    final tracker = context.read<TrackerProvider>();
+    final actorName = lock.currentUser?.name;
+    if (actorName != null && tracker.currentActor != actorName) {
+      tracker.currentActor = actorName;
+    }
     return MaterialApp(
       title: 'Firoza Incentive Tracker',
       debugShowCheckedModeBanner: false,
       theme: AppTheme.light,
+      darkTheme: AppTheme.dark,
+      themeMode: prefs.themeMode,
       home: Scaffold(
         body: loading || !lock.loaded
-            ? const Center(
+            ? Center(
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    CircularProgressIndicator(),
-                    SizedBox(height: 16),
-                    Text('ডেটা লোড হচ্ছে…',
-                        style:
-                            TextStyle(color: AppColors.textSecondary)),
+                    const CircularProgressIndicator(),
+                    const SizedBox(height: 16),
+                    Text(AppStrings.t('loading_data', lang),
+                        style: TextStyle(color: loadingTextColor)),
                   ],
                 ),
               )
@@ -107,27 +132,27 @@ class _S extends State<FirozaApp> with WidgetsBindingObserver {
             : NavigationBar(
                 selectedIndex: idx,
                 onDestinationSelected: (i) => setState(() => idx = i),
-                destinations: const [
+                destinations: [
                   NavigationDestination(
-                      icon: Icon(Icons.dashboard_outlined),
-                      selectedIcon: Icon(Icons.dashboard_rounded),
-                      label: 'ড্যাশবোর্ড'),
+                      icon: const Icon(Icons.dashboard_outlined),
+                      selectedIcon: const Icon(Icons.dashboard_rounded),
+                      label: AppStrings.t('tab_dashboard', lang)),
                   NavigationDestination(
-                      icon: Icon(Icons.smartphone_outlined),
-                      selectedIcon: Icon(Icons.smartphone_rounded),
-                      label: 'ব্র্যান্ড'),
+                      icon: const Icon(Icons.smartphone_outlined),
+                      selectedIcon: const Icon(Icons.smartphone_rounded),
+                      label: AppStrings.t('tab_brands', lang)),
                   NavigationDestination(
-                      icon: Icon(Icons.flag_outlined),
-                      selectedIcon: Icon(Icons.flag_rounded),
-                      label: 'টার্গেট'),
+                      icon: const Icon(Icons.flag_outlined),
+                      selectedIcon: const Icon(Icons.flag_rounded),
+                      label: AppStrings.t('tab_targets', lang)),
                   NavigationDestination(
-                      icon: Icon(Icons.credit_card_outlined),
-                      selectedIcon: Icon(Icons.credit_card_rounded),
-                      label: 'কিস্তি'),
+                      icon: const Icon(Icons.credit_card_outlined),
+                      selectedIcon: const Icon(Icons.credit_card_rounded),
+                      label: AppStrings.t('tab_installments', lang)),
                   NavigationDestination(
-                      icon: Icon(Icons.more_horiz_outlined),
-                      selectedIcon: Icon(Icons.more_horiz_rounded),
-                      label: 'আরও'),
+                      icon: const Icon(Icons.more_horiz_outlined),
+                      selectedIcon: const Icon(Icons.more_horiz_rounded),
+                      label: AppStrings.t('tab_more', lang)),
                 ],
               ),
       ),

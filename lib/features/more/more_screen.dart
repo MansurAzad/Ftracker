@@ -1,8 +1,13 @@
 import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
 
 import '../../core/theme/app_theme.dart';
+import '../../data/providers/lock_provider.dart';
+import '../../widgets/role_guard.dart';
+import '../analytics/analytics_screen.dart';
 import '../audit/audit_log_screen.dart';
 import '../backup/backup_management_screen.dart';
+import '../cashbook/cash_book_screen.dart';
 import '../claims/claims_screen.dart';
 import '../customers/customers_screen.dart';
 import '../directory/retailers_screen.dart';
@@ -15,6 +20,8 @@ import '../reports/reports_screen.dart';
 import '../sales/sales_screen.dart';
 import '../settings/settings_screen.dart';
 import '../stock/stock_screen.dart';
+import '../sync/sync_screen.dart';
+import '../users/users_screen.dart';
 
 /// "আরও" ট্যাব — কম-ব্যবহৃত অংশগুলো গুছিয়ে এক জায়গায়,
 /// যাতে নিচের নেভিগেশন পরিষ্কার ও টাইডি থাকে (৫টি ট্যাব মাত্র)।
@@ -23,6 +30,18 @@ class MoreScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // ব্যবহারকারী বদলালে LockProvider notify করে — তালিকার
+    // গেটগুলো (ব্যবহারকারী / ব্যাকআপ) সঙ্গে সঙ্গে হালনাগাদ হয়।
+    context.watch<LockProvider>();
+    // ভূমিকা অনুযায়ী গেট (P2):
+    // - ব্যবহারকারী পরিচালনা: শুধু অ্যাডমিন — অন্যদের কাছে
+    //   এন্ট্রিটি একদম দেখায় না।
+    // - ডেটা ও ব্যাকআপ / ব্যাকআপ ব্যবস্থাপনা: অ্যাডমিন ও
+    //   ম্যানেজার — স্টাফের কাছে নিষ্ক্রিয় থাকে, বাংলায়
+    //   কারণসহ (ট্যাপ করলে "অনুমতি নেই" জানানো হয়)।
+    final canManageUsers = canCurrentUserManageUsers(context);
+    final canBackup = canCurrentUserBackupRestore(context);
+    const backupNote = 'শুধু অ্যাডমিন ও ম্যানেজার ব্যবহার করতে পারবেন';
     final items = <_MoreItem>[
       _MoreItem(
         icon: Icons.payments_outlined,
@@ -49,6 +68,14 @@ class MoreScreen extends StatelessWidget {
         page: const ReportsScreen(),
       ),
       _MoreItem(
+        icon: Icons.analytics_outlined,
+        color: AppColors.info,
+        soft: AppColors.infoSoft,
+        title: 'অ্যানালিটিক্স',
+        subtitle: 'ব্র্যান্ডভিত্তিক বিক্রি, মাসের ট্রেন্ড, সেরা মডেল ও পার্টনারভিত্তিক বাকি',
+        page: const AnalyticsScreen(),
+      ),
+      _MoreItem(
         icon: Icons.handshake_outlined,
         color: AppColors.success,
         soft: AppColors.successSoft,
@@ -71,6 +98,14 @@ class MoreScreen extends StatelessWidget {
         title: 'বিক্রি',
         subtitle: 'নগদ ও কিস্তি (EMI) — সব বিক্রির তালিকা ও হিসাব',
         page: const SalesScreen(),
+      ),
+      _MoreItem(
+        icon: Icons.book_outlined,
+        color: AppColors.warning,
+        soft: AppColors.warningSoft,
+        title: 'ক্যাশ বুক',
+        subtitle: 'দিনভিত্তিক জমা/খরচ, দিনের শেষ জের ও মাসের সারাংশ',
+        page: const CashBookScreen(),
       ),
       _MoreItem(
         icon: Icons.people_outlined,
@@ -119,6 +154,7 @@ class MoreScreen extends StatelessWidget {
         title: 'ডেটা ও ব্যাকআপ',
         subtitle: 'একটিমাত্র ডাটাবেজ — এক ট্যাপে ব্যাকআপ, ডাউনলোড ও রিস্টোর',
         page: const SettingsScreen(),
+        disabledNote: canBackup ? null : backupNote,
       ),
       _MoreItem(
         icon: Icons.history_outlined,
@@ -135,7 +171,26 @@ class MoreScreen extends StatelessWidget {
         title: 'ব্যাকআপ ব্যবস্থাপনা',
         subtitle: 'ব্যাকআপের তালিকা, checksum যাচাই, পুরোনো রেকর্ড মোছা ও রিস্টোর',
         page: const BackupManagementScreen(),
+        disabledNote: canBackup ? null : backupNote,
       ),
+      _MoreItem(
+        icon: Icons.sync_outlined,
+        color: AppColors.primaryDark,
+        soft: AppColors.primarySoft,
+        title: 'সিঙ্ক',
+        subtitle: 'অন্য ডিভাইসের সঙ্গে সিঙ্ক ফাইল পাঠানো/নেওয়া — অফলাইন-ফার্স্ট',
+        page: const SyncScreen(),
+        disabledNote: canBackup ? null : backupNote,
+      ),
+      if (canManageUsers)
+        _MoreItem(
+          icon: Icons.manage_accounts_outlined,
+          color: AppColors.primaryDark,
+          soft: AppColors.primarySoft,
+          title: 'ব্যবহারকারী',
+          subtitle: 'কে ঢুকতে পারবে — নাম, ভূমিকা ও PIN পরিচালনা (শুধু অ্যাডমিন)',
+          page: const UsersScreen(),
+        ),
     ];
     return Scaffold(
       appBar: AppBar(title: const Text('আরও')),
@@ -153,16 +208,31 @@ class MoreScreen extends StatelessWidget {
                     color: item.soft,
                     borderRadius: BorderRadius.circular(12),
                   ),
-                  child: Icon(item.icon, color: item.color),
+                  child: Icon(item.icon,
+                      color: item.disabledNote == null
+                          ? item.color
+                          : AppColors.textSecondary),
                 ),
                 title: Text(item.title,
-                    style: const TextStyle(
-                        fontWeight: FontWeight.w700, fontSize: 16)),
-                subtitle: Text(item.subtitle),
-                trailing: const Icon(Icons.chevron_right,
+                    style: TextStyle(
+                        fontWeight: FontWeight.w700,
+                        fontSize: 16,
+                        color: item.disabledNote == null
+                            ? null
+                            : AppColors.textSecondary)),
+                subtitle: Text(item.disabledNote == null
+                    ? item.subtitle
+                    : '${item.subtitle}\n$backupNote'),
+                trailing: Icon(
+                    item.disabledNote == null
+                        ? Icons.chevron_right
+                        : Icons.lock_outlined,
                     color: AppColors.textSecondary),
-                onTap: () => Navigator.push(context,
-                    MaterialPageRoute(builder: (_) => item.page)),
+                onTap: item.disabledNote == null
+                    ? () => Navigator.push(context,
+                        MaterialPageRoute(builder: (_) => item.page))
+                    : () => showNoPermissionMessage(context,
+                        message: 'অনুমতি নেই — $backupNote।'),
               ),
             ),
         ],
@@ -178,6 +248,11 @@ class _MoreItem {
   final String title;
   final String subtitle;
   final Widget page;
+
+  /// null নয় মানে এন্ট্রিটি নিষ্ক্রিয় — ট্যাপ করলে পাতা
+  /// খোলে না, বদলে এই কারণসহ "অনুমতি নেই" জানানো হয়।
+  final String? disabledNote;
+
   const _MoreItem({
     required this.icon,
     required this.color,
@@ -185,5 +260,6 @@ class _MoreItem {
     required this.title,
     required this.subtitle,
     required this.page,
+    this.disabledNote,
   });
 }

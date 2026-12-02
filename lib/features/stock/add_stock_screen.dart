@@ -12,6 +12,7 @@ import '../../core/utils/imei.dart';
 import '../../core/utils/validators.dart';
 import '../../data/models/stock.dart';
 import '../../data/providers/tracker_provider.dart';
+import '../scanner/imei_scanner_screen.dart';
 
 /// স্টক-ইন ফর্ম — দোকানে নতুন মোবাইল ঢোকানো।
 /// IMEI আবশ্যিক, ১৫ সংখ্যার যাচাই + ডুপ্লিকেট গার্ড;
@@ -96,6 +97,34 @@ class _S extends State<AddStockScreen> {
     Navigator.pop(context);
   }
 
+  // স্ক্যানার থেকে IMEI এলে ঘরে বসিয়ে ফর্মের আগের
+  // যাচাই ও ডুপ্লিকেট গার্ডই চালানো হয় — হাতে লেখা
+  // ডুপ্লিকেটের মতোই একই ভুল বার্তা দেখায়।
+  Future<void> _scanImei() async {
+    final scanned = await Navigator.push<String>(
+      context,
+      MaterialPageRoute(builder: (_) => const ImeiScannerScreen()),
+    );
+    if (scanned == null || !mounted) return;
+    final p = context.read<TrackerProvider>();
+    final value = scanned.trim();
+    setState(() {
+      imei.text = value;
+      imeiFieldError = imeiError(value, required: true);
+    });
+    if (imeiFieldError != null) return;
+    final existing = <String>[
+      ...p.stockItems.map((e) => e.imei),
+      ...p.installmentSales.map((e) => e.imei),
+    ];
+    if (imeiExists(value, existing)) {
+      setState(() {
+        imeiFieldError = 'এই IMEI আগেই স্টকে/বিক্রিতে আছে';
+        error = 'এই IMEI আগেই স্টকে/বিক্রিতে আছে';
+      });
+    }
+  }
+
   Future<void> _pickDate() async {
     final d = await showDatePicker(
       context: context,
@@ -134,20 +163,33 @@ class _S extends State<AddStockScreen> {
             decoration: _dec('মডেল', 'যেমন: Redmi Note 13'),
           ),
           const SizedBox(height: 12),
-          TextField(
-            controller: imei,
-            keyboardType: TextInputType.number,
-            maxLength: 15,
-            decoration: _dec('IMEI (১৫ সংখ্যা, আবশ্যিক)').copyWith(
-              errorText: imeiFieldError,
-              counterText: '',
-            ),
-            onChanged: (v) {
-              final e = imeiError(v, required: true);
-              if (e != imeiFieldError) {
-                setState(() => imeiFieldError = e);
-              }
-            },
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: imei,
+                  keyboardType: TextInputType.number,
+                  maxLength: 15,
+                  decoration: _dec('IMEI (১৫ সংখ্যা, আবশ্যিক)').copyWith(
+                    errorText: imeiFieldError,
+                    counterText: '',
+                  ),
+                  onChanged: (v) {
+                    final e = imeiError(v, required: true);
+                    if (e != imeiFieldError) {
+                      setState(() => imeiFieldError = e);
+                    }
+                  },
+                ),
+              ),
+              const SizedBox(width: 8),
+              OutlinedButton.icon(
+                onPressed: _scanImei,
+                icon: const Icon(Icons.qr_code_scanner),
+                label: const Text('স্ক্যান করুন'),
+              ),
+            ],
           ),
           const SizedBox(height: 12),
           TextField(

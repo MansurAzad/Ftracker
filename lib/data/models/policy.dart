@@ -130,34 +130,49 @@ class AuditLogEntry {
 
 /// এক ফাইন্যান্স পার্টনারের SLA সেটিং — চুক্তি দেখে ব্যবহারকারী
 /// বসাবেন। slaDays না জানা থাকলে null (কখনো বানানো মান নয়)।
+/// documentPath: চুক্তির ডকুমেন্টের ছবি/PDF-এর ফাইলের পথ
+/// (Claim/IncentiveRule-এর documentPath-এর মতোই)।
+/// পথটি partner_settings টেবিলের document_path কলামে (v4)
+/// স্থায়ীভাবে জমা হয় — অ্যাপ বন্ধ করে খুললেও থাকে।
+/// (নোট: শুধু ফাইলের পথ জমা হয়, ফাইলটি নিজে কপি হয় না —
+/// ফোন থেকে ফাইলটি মুছলে পথটি আর খুলবে না।)
 class PartnerSetting {
   final String partnerId;
   final int? slaDays;
   final String note;
+  final String documentPath;
 
   const PartnerSetting({
     required this.partnerId,
     this.slaDays,
     this.note = '',
+    this.documentPath = '',
   });
 
-  PartnerSetting copyWith({int? slaDays, bool clearSlaDays = false, String? note}) =>
+  PartnerSetting copyWith(
+          {int? slaDays,
+          bool clearSlaDays = false,
+          String? note,
+          String? documentPath}) =>
       PartnerSetting(
         partnerId: partnerId,
         slaDays: clearSlaDays ? null : (slaDays ?? this.slaDays),
         note: note ?? this.note,
+        documentPath: documentPath ?? this.documentPath,
       );
 
   Map<String, dynamic> toJson() => {
         'partnerId': partnerId,
         'slaDays': slaDays,
         'note': note,
+        'documentPath': documentPath,
       };
 
   factory PartnerSetting.fromJson(Map<String, dynamic> j) => PartnerSetting(
         partnerId: _s(j['partnerId']),
         slaDays: _iOrNull(j['slaDays']),
         note: _s(j['note']),
+        documentPath: _s(j['documentPath']),
       );
 }
 
@@ -178,7 +193,7 @@ class BackupRecord {
     required this.createdAt,
     this.sizeBytes = 0,
     this.recordCount = 0,
-    this.formatVersion = 3,
+    this.formatVersion = 4,
     this.checksum = '',
   });
 
@@ -198,7 +213,7 @@ class BackupRecord {
         createdAt: _dt(j['createdAt']),
         sizeBytes: _i(j['sizeBytes']),
         recordCount: _i(j['recordCount']),
-        formatVersion: _i(j['formatVersion'], 3),
+        formatVersion: _i(j['formatVersion'], 4),
         checksum: _s(j['checksum']),
       );
 }

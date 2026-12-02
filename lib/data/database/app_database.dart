@@ -5,16 +5,20 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:sqflite/sqflite.dart';
 
+import '../models/app_user.dart';
+import '../models/bank_account.dart';
+import '../models/cash_book_entry.dart';
 import '../models/directory.dart';
 import '../models/incentive.dart';
 import '../models/installment_sale.dart';
 import '../models/policy.dart';
 import '../models/stock.dart';
+import '../models/sync_conflict.dart';
 
 /// অ্যাপের একমাত্র ডাটাবেজ — সব ডেটা এই একটি SQLite ফাইলে থাকে:
 /// `firoza_tracker.db` (অ্যাপের documents ফোল্ডারে)।
 ///
-/// স্কিমা v3 (আগে v2 ছিল):
+/// স্কিমা v4 (আগে v3 ছিল):
 /// - brand_targets        : ৮ ব্র্যান্ডের মাসিক টার্গেট ও অর্জন —
 ///   v2-তে PRIMARY KEY (brand_id, month), অর্থাৎ প্রতি মাসে
 ///   প্রতি ব্র্যান্ডের আলাদা সারি।
@@ -25,7 +29,8 @@ import '../models/stock.dart';
 /// - installment_sales    : কিস্তিতে বিক্রি (ডাউন পেমেন্টসহ)
 ///   (v3-তে partner_sla_days ও customer_id কলাম)
 /// - settlement_receipts  : পার্টনারের ব্যাংক জমার রিসিট (sale-এর সঙ্গে যুক্ত)
-///   (v3-তে fee_amount / fee_reason / bank_matched / clawback কলাম)
+///   (v3-তে fee_amount / fee_reason / bank_matched / clawback কলাম,
+///   v4-তে document_path কলাম)
 /// - stock_items          : স্টকের মোবাইল (IMEI UNIQUE) — v2-তে নতুন
 /// - sales                : বিক্রির রেকর্ড (নগদ / কিস্তি) — v2-তে নতুন
 ///   (v3-তে shop_id / staff_id / retailer_id / customer_id কলাম)
@@ -34,7 +39,18 @@ import '../models/stock.dart';
 /// - policies             : প্রতি ব্র্যান্ডের পলিসি রেকর্ড — v3-তে নতুন
 /// - audit_log            : তৈরি/বদল/মোছার append-only লগ — v3-তে নতুন
 /// - partner_settings     : পার্টনার প্রতি SLA (দিন) — v3-তে নতুন
+///   (v4-তে document_path কলাম)
 /// - backup_records       : অ্যাপে তৈরি ব্যাকআপের মেটাডেটা — v3-তে নতুন
+/// - users                : মাল্টি-ইউজার PIN (ভূমিকাসহ) — v4-তে নতুন
+/// - cash_book_entries    : ক্যাশ বইয়ের জমা/খরচ — v4-তে নতুন
+/// - bank_accounts        : ব্যাংক অ্যাকাউন্ট — v4-তে নতুন
+/// - sync_conflicts       : সিঙ্ক সংঘাতের রেকর্ড — v4-তে নতুন
+///
+/// মাইগ্রেশন v3 → v4 (onUpgrade): কোনো ডেটা মোছা হয় না —
+/// users / cash_book_entries / bank_accounts / sync_conflicts
+/// টেবিল তৈরি হয় শুধু। এছাড়া settlement_receipts ও
+/// partner_settings-এ document_path কলাম যোগ হয় (P2-5) —
+/// পুরোনো সারিতে খালি স্ট্রিং (ডিফল্ট) বসে।
 ///
 /// মাইগ্রেশন v1 → v2 (onUpgrade):
 /// 1. brand_targets_v2 বানিয়ে পুরোনো সারিগুলো কপি করা হয় —
@@ -57,7 +73,7 @@ class AppDatabase {
   static final AppDatabase instance = AppDatabase._();
 
   static const String fileName = 'firoza_tracker.db';
-  static const int schemaVersion = 3;
+  static const int schemaVersion = 4;
 
   Database? _db;
 
@@ -94,7 +110,7 @@ class AppDatabase {
         await db.execute('PRAGMA foreign_keys = ON');
       },
       onCreate: (db, version) async {
-        await _createV3Schema(db);
+        await _createV4Schema(db);
       },
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion < 2) {
@@ -103,13 +119,16 @@ class AppDatabase {
         if (oldVersion < 3) {
           await _migrateV2ToV3(db);
         }
+        if (oldVersion < 4) {
+          await _migrateV3ToV4(db);
+        }
       },
     );
   }
 
-  /// v3 স্কিমা সরাসরি তৈরি (নতুন ইনস্টলের জন্য)।
-  /// v2-র সব টেবিল + v3-র নতুন কলাম ও নতুন টেবিল — একসঙ্গে।
-  static Future<void> _createV3Schema(DatabaseExecutor db) async {
+  /// v4 স্কিমা সরাসরি তৈরি (নতুন ইনস্টলের জন্য)।
+  /// v3-র সব টেবিল + v4-র নতুন টেবিল — একসঙ্গে।
+  static Future<void> _createV4Schema(DatabaseExecutor db) async {
     await db.execute('''
       CREATE TABLE brand_targets(
         brand_id TEXT NOT NULL,
@@ -176,11 +195,76 @@ class AppDatabase {
         fee_reason TEXT NOT NULL DEFAULT '',
         bank_matched INTEGER NOT NULL DEFAULT 0,
         clawback INTEGER NOT NULL DEFAULT 0,
+        document_path TEXT NOT NULL DEFAULT '',
         FOREIGN KEY(sale_id) REFERENCES installment_sales(id)
           ON DELETE CASCADE
       )''');
     await _createNewTables(db);
     await _createV3Tables(db);
+    await _createV4Tables(db);
+  }
+
+  /// v4-তে নতুন চার টেবিল (onCreate ও মাইগ্রেশন — দুই জায়গাতেই)।
+  static Future<void> _createV4Tables(DatabaseExecutor db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS users(
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        role TEXT NOT NULL DEFAULT 'staff',
+        pin_hash TEXT NOT NULL DEFAULT '',
+        pin_salt TEXT NOT NULL DEFAULT '',
+        shop_id TEXT,
+        is_active INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL
+      )''');
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS cash_book_entries(
+        id TEXT PRIMARY KEY,
+        entry_date TEXT NOT NULL,
+        type TEXT NOT NULL,
+        category TEXT NOT NULL DEFAULT 'other',
+        amount INTEGER NOT NULL DEFAULT 0,
+        note TEXT NOT NULL DEFAULT '',
+        is_bank_deposit INTEGER NOT NULL DEFAULT 0,
+        linked_sale_id TEXT,
+        linked_receipt_id TEXT,
+        created_at TEXT NOT NULL
+      )''');
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS bank_accounts(
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        bank_name TEXT NOT NULL DEFAULT '',
+        account_no TEXT NOT NULL DEFAULT '',
+        opening_balance INTEGER NOT NULL DEFAULT 0,
+        is_active INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL
+      )''');
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS sync_conflicts(
+        id TEXT PRIMARY KEY,
+        entity_type TEXT NOT NULL,
+        entity_id TEXT NOT NULL DEFAULT '',
+        field_name TEXT NOT NULL DEFAULT '',
+        local_value TEXT NOT NULL DEFAULT '',
+        remote_value TEXT NOT NULL DEFAULT '',
+        chosen TEXT,
+        resolved_at TEXT,
+        created_at TEXT NOT NULL
+      )''');
+  }
+
+  /// মাইগ্রেশন v3 → v4 — কোনো ডেটা মোছা হয় না।
+  /// শুধু নতুন চার টেবিল তৈরি হয়, আর settlement_receipts ও
+  /// partner_settings-এ document_path কলাম যোগ হয় (P2-5)।
+  /// কলাম আগেই থাকলে (যেমন v4 স্কিমা থেকে আবার মাইগ্রেট
+  /// হলে) _addColumnIfMissing সেটি বাদ দেয়।
+  static Future<void> _migrateV3ToV4(Database db) async {
+    await _createV4Tables(db);
+    await _addColumnIfMissing(db, 'settlement_receipts',
+        "document_path TEXT NOT NULL DEFAULT ''");
+    await _addColumnIfMissing(db, 'partner_settings',
+        "document_path TEXT NOT NULL DEFAULT ''");
   }
 
   /// v3-তে নতুন সাত টেবিল (onCreate ও মাইগ্রেশন — দুই জায়গাতেই)।
@@ -235,7 +319,8 @@ class AppDatabase {
       CREATE TABLE IF NOT EXISTS partner_settings(
         partner_id TEXT PRIMARY KEY,
         sla_days INTEGER,
-        note TEXT NOT NULL DEFAULT ''
+        note TEXT NOT NULL DEFAULT '',
+        document_path TEXT NOT NULL DEFAULT ''
       )''');
     await db.execute('''
       CREATE TABLE IF NOT EXISTS backup_records(
@@ -244,7 +329,7 @@ class AppDatabase {
         created_at TEXT NOT NULL,
         size_bytes INTEGER NOT NULL DEFAULT 0,
         record_count INTEGER NOT NULL DEFAULT 0,
-        format_version INTEGER NOT NULL DEFAULT 3,
+        format_version INTEGER NOT NULL DEFAULT 4,
         checksum TEXT NOT NULL DEFAULT ''
       )''');
   }
@@ -552,6 +637,7 @@ class AppDatabase {
               feeReason: (r['fee_reason'] as String?) ?? '',
               bankMatched: ((r['bank_matched'] as num?) ?? 0) != 0,
               clawback: ((r['clawback'] as num?) ?? 0) != 0,
+              documentPath: (r['document_path'] as String?) ?? '',
             ),
           );
     }
@@ -603,6 +689,7 @@ class AppDatabase {
           'fee_reason': r.feeReason,
           'bank_matched': r.bankMatched ? 1 : 0,
           'clawback': r.clawback ? 1 : 0,
+          'document_path': r.documentPath,
         });
       }
     });
@@ -958,6 +1045,7 @@ class AppDatabase {
               'partnerId': r['partner_id'],
               'slaDays': r['sla_days'],
               'note': r['note'],
+              'documentPath': (r['document_path'] as String?) ?? '',
             }))
         .toList();
   }
@@ -970,6 +1058,7 @@ class AppDatabase {
         'partner_id': s.partnerId,
         'sla_days': s.slaDays,
         'note': s.note,
+        'document_path': s.documentPath,
       },
       conflictAlgorithm: ConflictAlgorithm.replace,
     );
@@ -1021,6 +1110,82 @@ class AppDatabase {
     await db.delete('backup_records', where: 'id = ?', whereArgs: [id]);
   }
 
+  // ---------- ব্যবহারকারী (মাল্টি-ইউজার PIN) ----------
+  Future<List<AppUser>> loadUsers() async {
+    final db = await database;
+    final rows = await db.query('users', orderBy: 'created_at ASC');
+    return rows.map((r) => AppUser.fromMap(r)).toList();
+  }
+
+  Future<void> saveUser(AppUser u) async {
+    final db = await database;
+    await db.insert('users', u.toMap(),
+        conflictAlgorithm: ConflictAlgorithm.replace);
+  }
+
+  Future<void> deleteUser(String id) async {
+    final db = await database;
+    await db.delete('users', where: 'id = ?', whereArgs: [id]);
+  }
+
+  // ---------- ক্যাশ বই ----------
+  Future<List<CashBookEntry>> loadCashBookEntries() async {
+    final db = await database;
+    final rows = await db.query('cash_book_entries',
+        orderBy: 'entry_date DESC, created_at DESC');
+    return rows.map((r) => CashBookEntry.fromMap(r)).toList();
+  }
+
+  Future<void> saveCashBookEntry(CashBookEntry e) async {
+    final db = await database;
+    await db.insert('cash_book_entries', e.toMap(),
+        conflictAlgorithm: ConflictAlgorithm.replace);
+  }
+
+  Future<void> deleteCashBookEntry(String id) async {
+    final db = await database;
+    await db.delete('cash_book_entries',
+        where: 'id = ?', whereArgs: [id]);
+  }
+
+  // ---------- ব্যাংক অ্যাকাউন্ট ----------
+  Future<List<BankAccount>> loadBankAccounts() async {
+    final db = await database;
+    final rows =
+        await db.query('bank_accounts', orderBy: 'name ASC');
+    return rows.map((r) => BankAccount.fromMap(r)).toList();
+  }
+
+  Future<void> saveBankAccount(BankAccount a) async {
+    final db = await database;
+    await db.insert('bank_accounts', a.toMap(),
+        conflictAlgorithm: ConflictAlgorithm.replace);
+  }
+
+  Future<void> deleteBankAccount(String id) async {
+    final db = await database;
+    await db.delete('bank_accounts', where: 'id = ?', whereArgs: [id]);
+  }
+
+  // ---------- সিঙ্ক সংঘাত ----------
+  Future<List<SyncConflict>> loadSyncConflicts() async {
+    final db = await database;
+    final rows = await db.query('sync_conflicts',
+        orderBy: 'created_at DESC');
+    return rows.map((r) => SyncConflict.fromMap(r)).toList();
+  }
+
+  Future<void> saveSyncConflict(SyncConflict c) async {
+    final db = await database;
+    await db.insert('sync_conflicts', c.toMap(),
+        conflictAlgorithm: ConflictAlgorithm.replace);
+  }
+
+  Future<void> deleteSyncConflict(String id) async {
+    final db = await database;
+    await db.delete('sync_conflicts', where: 'id = ?', whereArgs: [id]);
+  }
+
   // ---------- .db কপির আগে নিরাপদে বন্ধ করা ----------
   /// ব্যাকআপ স্ট্রিমকে .db ফাইল কপি করার আগে অবশ্যই এটি
   /// ডাকতে হবে: WAL চেকপয়েন্ট চালিয়ে ডাটাবেজ হ্যান্ডল বন্ধ
@@ -1062,6 +1227,10 @@ class AppDatabase {
     final policies = await loadPolicies();
     final auditLog = await loadAuditLog(limit: 10000);
     final partnerSettings = await loadPartnerSettings();
+    final users = await loadUsers();
+    final cashBookEntries = await loadCashBookEntries();
+    final bankAccounts = await loadBankAccounts();
+    final syncConflicts = await loadSyncConflicts();
     return {
       'targets': targets.map((e) => e.toJson()).toList(),
       'incentives': incentives.map((e) => e.toJson()).toList(),
@@ -1077,6 +1246,11 @@ class AppDatabase {
       'auditLog': auditLog.map((e) => e.toJson()).toList(),
       'partnerSettings':
           partnerSettings.map((e) => e.toJson()).toList(),
+      'users': users.map((e) => e.toJson()).toList(),
+      'cashBookEntries':
+          cashBookEntries.map((e) => e.toJson()).toList(),
+      'bankAccounts': bankAccounts.map((e) => e.toJson()).toList(),
+      'syncConflicts': syncConflicts.map((e) => e.toJson()).toList(),
     };
   }
 
@@ -1094,6 +1268,10 @@ class AppDatabase {
     List<Policy> policies = const [],
     List<AuditLogEntry> auditLog = const [],
     List<PartnerSetting> partnerSettings = const [],
+    List<AppUser> users = const [],
+    List<CashBookEntry> cashBookEntries = const [],
+    List<BankAccount> bankAccounts = const [],
+    List<SyncConflict> syncConflicts = const [],
   }) {
     // কিছু মুছে ফেলার আগেই সব যাচাই — নষ্ট ডেটা এলে
     // পুরোনো ডেটা অটুট থাকে, কিছুই মোছা হয় না।
@@ -1171,6 +1349,28 @@ class AppDatabase {
             'ব্যাকআপে পার্টনার ছাড়া SLA সেটিং আছে।');
       }
     }
+    for (final u in users) {
+      if (u.id.isEmpty) {
+        throw const FormatException('ব্যাকআপে id ছাড়া ব্যবহারকারী আছে।');
+      }
+    }
+    for (final e in cashBookEntries) {
+      if (e.id.isEmpty) {
+        throw const FormatException(
+            'ব্যাকআপে id ছাড়া ক্যাশ বইয়ের এন্ট্রি আছে।');
+      }
+    }
+    for (final a in bankAccounts) {
+      if (a.id.isEmpty) {
+        throw const FormatException(
+            'ব্যাকআপে id ছাড়া ব্যাংক অ্যাকাউন্ট আছে।');
+      }
+    }
+    for (final c in syncConflicts) {
+      if (c.id.isEmpty) {
+        throw const FormatException('ব্যাকআপে id ছাড়া সিঙ্ক সংঘাত আছে।');
+      }
+    }
   }
 
   /// রিস্টোর: আগের সব ডেটা মুছে ব্যাকআপের ডেটা বসায়।
@@ -1196,6 +1396,10 @@ class AppDatabase {
     List<Policy> policies = const [],
     List<AuditLogEntry> auditLog = const [],
     List<PartnerSetting> partnerSettings = const [],
+    List<AppUser> users = const [],
+    List<CashBookEntry> cashBookEntries = const [],
+    List<BankAccount> bankAccounts = const [],
+    List<SyncConflict> syncConflicts = const [],
   }) async {
     // ১) যাচাই — কিছু মোছার আগেই।
     _validateImport(
@@ -1212,6 +1416,10 @@ class AppDatabase {
       policies: policies,
       auditLog: auditLog,
       partnerSettings: partnerSettings,
+      users: users,
+      cashBookEntries: cashBookEntries,
+      bankAccounts: bankAccounts,
+      syncConflicts: syncConflicts,
     );
     // খালি month থাকলে চলতি মাস ধরা হয় (পুরোনো ব্যাকআপের জন্য)।
     final month = _currentMonth();
@@ -1236,6 +1444,10 @@ class AppDatabase {
       await txn.delete('policies');
       await txn.delete('audit_log');
       await txn.delete('partner_settings');
+      await txn.delete('users');
+      await txn.delete('cash_book_entries');
+      await txn.delete('bank_accounts');
+      await txn.delete('sync_conflicts');
       // backup_records ইচ্ছা করে মোছা হয় না — রিস্টোরের
       // বাইরে থাকে (উপরের ডক দেখুন)।
 
@@ -1289,6 +1501,7 @@ class AppDatabase {
             'fee_reason': r.feeReason,
             'bank_matched': r.bankMatched ? 1 : 0,
             'clawback': r.clawback ? 1 : 0,
+            'document_path': r.documentPath,
           });
         }
       }
@@ -1363,7 +1576,20 @@ class AppDatabase {
           'partner_id': s.partnerId,
           'sla_days': s.slaDays,
           'note': s.note,
+          'document_path': s.documentPath,
         });
+      }
+      for (final u in users) {
+        await txn.insert('users', u.toMap());
+      }
+      for (final e in cashBookEntries) {
+        await txn.insert('cash_book_entries', e.toMap());
+      }
+      for (final a in bankAccounts) {
+        await txn.insert('bank_accounts', a.toMap());
+      }
+      for (final c in syncConflicts) {
+        await txn.insert('sync_conflicts', c.toMap());
       }
     });
   }
@@ -1392,6 +1618,10 @@ class AppDatabase {
       'auditLog': await c('audit_log'),
       'partnerSettings': await c('partner_settings'),
       'backupRecords': await c('backup_records'),
+      'users': await c('users'),
+      'cashBookEntries': await c('cash_book_entries'),
+      'bankAccounts': await c('bank_accounts'),
+      'syncConflicts': await c('sync_conflicts'),
     };
   }
 }

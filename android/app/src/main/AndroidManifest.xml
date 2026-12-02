@@ -2,6 +2,8 @@
     <!-- google_fonts downloads the Hind Siliguri font at runtime if it is
          not bundled, so Internet access is required. -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- IMEI বারকোড স্ক্যানের জন্য ক্যামেরা। -->
+    <uses-permission android:name="android.permission.CAMERA" />
     <!-- Android 13+ : লোকাল রিমাইন্ডার নোটিফিকেশনের জন্য। -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <application

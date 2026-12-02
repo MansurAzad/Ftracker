@@ -11,6 +11,7 @@ import '../../core/utils/search.dart';
 import '../../data/models/incentive.dart';
 import '../../data/providers/tracker_provider.dart';
 import '../../widgets/empty_state.dart';
+import '../../widgets/role_guard.dart';
 import '../../widgets/search_field.dart';
 import 'add_claim_screen.dart';
 
@@ -209,10 +210,17 @@ class _S extends State<ClaimsScreen> {
                 ],
               ),
               const SizedBox(height: 10),
-              SizedBox(
-                width: double.infinity,
-                child: TextButton.icon(
-                  onPressed: () async {
+              // মোছা — শুধু অ্যাডমিন ও ম্যানেজার। স্টাফের কাছে
+              // বোতাম দেখায় না, বদলে বাংলায় কারণ লেখা থাকে।
+              if (canCurrentUserDelete(sheetContext))
+                SizedBox(
+                  width: double.infinity,
+                  child: TextButton.icon(
+                    onPressed: () async {
+                      if (!canCurrentUserDelete(sheetContext)) {
+                        showNoPermissionMessage(sheetContext);
+                        return;
+                      }
                     final confirm = await showDialog<bool>(
                       context: sheetContext,
                       builder: (dCtx) => AlertDialog(
@@ -253,7 +261,17 @@ class _S extends State<ClaimsScreen> {
                   label: const Text('ক্লেইম মুছে ফেলুন',
                       style: TextStyle(color: AppColors.danger)),
                 ),
-              ),
+              )
+              else
+                const Padding(
+                  padding: EdgeInsets.only(top: 4),
+                  child: Text(
+                    'স্টাফ ক্লেইম মুছতে পারবেন না — অ্যাডমিন বা '
+                    'ম্যানেজার দরকার।',
+                    style: TextStyle(color: AppColors.textSecondary),
+                    textAlign: TextAlign.center,
+                  ),
+                ),
             ],
           ),
         );

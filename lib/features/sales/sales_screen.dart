@@ -12,8 +12,10 @@ import '../../core/utils/formatters.dart';
 import '../../data/models/installment_sale.dart';
 import '../../data/models/stock.dart';
 import '../../data/providers/tracker_provider.dart';
+import '../../data/receipts/sale_receipt.dart';
 import '../installments/edit_installment_sale_screen.dart';
 import '../../widgets/empty_state.dart';
+import '../../widgets/role_guard.dart';
 import 'add_sale_screen.dart';
 
 /// সব বিক্রির তালিকা — নগদ + কিস্তি (EMI) একসঙ্গে।
@@ -61,7 +63,24 @@ class _S extends State<SalesScreen> {
     return matches.isEmpty ? null : matches.first;
   }
 
+  /// বিক্রির দোকানের নাম — shopId দিয়ে দোকান পাওয়া না গেলে
+  /// (বা shopId না থাকলে) 'Firoza Enterprise'।
+  String _shopName(TrackerProvider p, SaleRecord s) {
+    if (s.shopId.isEmpty) return 'Firoza Enterprise';
+    final matches = p.shops.where((e) => e.id == s.shopId).toList();
+    if (matches.isEmpty || matches.first.name.trim().isEmpty) {
+      return 'Firoza Enterprise';
+    }
+    return matches.first.name;
+  }
+
   Future<void> _deleteSale(TrackerProvider p, SaleRecord s) async {
+    // প্রতিরক্ষামূলক যাচাই — বোতাম লুকানো থাকলেও হ্যান্ডলার
+    // থেকে মুছতে পারবে না (UI-স্তরের গেট, role_guard দেখুন)।
+    if (!canCurrentUserDelete(context)) {
+      showNoPermissionMessage(context);
+      return;
+    }
     final isEmi = s.saleType == SaleType.emi;
     final ok = await showDialog<bool>(
       context: context,
@@ -184,6 +203,21 @@ class _S extends State<SalesScreen> {
           ),
         ),
         actions: [
+          TextButton.icon(
+            onPressed: () {
+              Navigator.pop(dialogContext);
+              SaleReceipt.showShareSheet(
+                context,
+                SaleReceipt.forSaleRecord(
+                  sale: s,
+                  emiSale: emiSale,
+                  shopName: _shopName(p, s),
+                ),
+              );
+            },
+            icon: const Icon(Icons.receipt_outlined, size: 18),
+            label: const Text('রসিদ'),
+          ),
           if (s.saleType == SaleType.emi && emiSale != null)
             TextButton(
               onPressed: () {
@@ -201,12 +235,22 @@ class _S extends State<SalesScreen> {
           TextButton(
               onPressed: () => Navigator.pop(dialogContext),
               child: const Text('বন্ধ করুন')),
-          FilledButton(
-            style: FilledButton.styleFrom(
-                backgroundColor: AppColors.danger),
-            onPressed: () => _deleteSale(p, s),
-            child: const Text('বিক্রিটি মুছুন'),
-          ),
+          // মোছা — শুধু অ্যাডমিন ও ম্যানেজার। স্টাফের কাছে
+          // বোতাম দেখায় না, বদলে নিচে বাংলায় কারণ লেখা থাকে।
+          if (canCurrentUserDelete(dialogContext))
+            FilledButton(
+              style: FilledButton.styleFrom(
+                  backgroundColor: AppColors.danger),
+              onPressed: () => _deleteSale(p, s),
+              child: const Text('বিক্রিটি মুছুন'),
+            )
+          else
+            const Text(
+              'স্টাফ বিক্রি মুছতে পারবেন না — অ্যাডমিন বা '
+              'ম্যানেজার দরকার।',
+              style: TextStyle(
+                  color: AppColors.textSecondary, fontSize: 12),
+            ),
         ],
       ),
     );

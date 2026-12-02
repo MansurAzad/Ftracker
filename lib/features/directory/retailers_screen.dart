@@ -5,6 +5,7 @@ import '../../core/theme/app_theme.dart';
 import '../../data/models/directory.dart';
 import '../../data/providers/tracker_provider.dart';
 import '../../widgets/empty_state.dart';
+import '../../widgets/role_guard.dart';
 import '../../widgets/search_field.dart';
 import 'add_retailer_screen.dart';
 
@@ -22,6 +23,12 @@ class _S extends State<RetailersScreen> {
 
   Future<void> _confirmDelete(
       BuildContext context, TrackerProvider p, Retailer r) async {
+    // প্রতিরক্ষামূলক যাচাই — বোতাম নিষ্ক্রিয় থাকলেও হ্যান্ডলার
+    // থেকে মুছতে পারবে না (UI-স্তরের গেট, role_guard দেখুন)।
+    if (!canCurrentUserDelete(context)) {
+      showNoPermissionMessage(context);
+      return;
+    }
     final ok = await showDialog<bool>(
       context: context,
       builder: (_) => AlertDialog(
@@ -109,10 +116,7 @@ class _S extends State<RetailersScreen> {
                     '${r.phone.isNotEmpty ? '\n${r.phone}' : ''}',
                   ),
                   isThreeLine: r.phone.isNotEmpty,
-                  trailing: IconButton(
-                    icon: const Icon(Icons.delete_outline,
-                        color: Colors.red),
-                    tooltip: 'মুছুন',
+                  trailing: DeleteIconButton(
                     onPressed: () => _confirmDelete(context, p, r),
                   ),
                   onTap: () => Navigator.push(

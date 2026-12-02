@@ -5,6 +5,7 @@ import '../../core/theme/app_theme.dart';
 import '../../data/models/directory.dart';
 import '../../data/providers/tracker_provider.dart';
 import '../../widgets/empty_state.dart';
+import '../../widgets/role_guard.dart';
 import '../../widgets/search_field.dart';
 import 'add_staff_screen.dart';
 
@@ -28,6 +29,12 @@ class _S extends State<StaffScreen> {
 
   Future<void> _confirmDelete(
       BuildContext context, TrackerProvider p, StaffMember m) async {
+    // প্রতিরক্ষামূলক যাচাই — বোতাম নিষ্ক্রিয় থাকলেও হ্যান্ডলার
+    // থেকে মুছতে পারবে না (UI-স্তরের গেট, role_guard দেখুন)।
+    if (!canCurrentUserDelete(context)) {
+      showNoPermissionMessage(context);
+      return;
+    }
     final ok = await showDialog<bool>(
       context: context,
       builder: (_) => AlertDialog(
@@ -115,10 +122,7 @@ class _S extends State<StaffScreen> {
                     '${m.phone.isNotEmpty ? '\n${m.phone}' : ''}',
                   ),
                   isThreeLine: m.phone.isNotEmpty,
-                  trailing: IconButton(
-                    icon: const Icon(Icons.delete_outline,
-                        color: Colors.red),
-                    tooltip: 'মুছুন',
+                  trailing: DeleteIconButton(
                     onPressed: () => _confirmDelete(context, p, m),
                   ),
                   onTap: () => Navigator.push(
