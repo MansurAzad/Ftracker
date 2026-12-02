@@ -16,6 +16,7 @@ import '../directory/staff_screen.dart';
 import '../incentives/incentives_screen.dart';
 import '../installments/partners_screen.dart';
 import '../policies/policies_screen.dart';
+import '../profit_loss/profit_loss_screen.dart';
 import '../reports/reports_screen.dart';
 import '../sales/sales_screen.dart';
 import '../settings/settings_screen.dart';
@@ -74,6 +75,14 @@ class MoreScreen extends StatelessWidget {
         title: 'অ্যানালিটিক্স',
         subtitle: 'ব্র্যান্ডভিত্তিক বিক্রি, মাসের ট্রেন্ড, সেরা মডেল ও পার্টনারভিত্তিক বাকি',
         page: const AnalyticsScreen(),
+      ),
+      _MoreItem(
+        icon: Icons.account_balance_outlined,
+        color: AppColors.success,
+        soft: AppColors.successSoft,
+        title: 'লাভ-ক্ষতি',
+        subtitle: 'প্রতি বিক্রির লাভ, মডেল ও ব্র্যান্ড অনুযায়ী লাভ-ক্ষতি, লাভ-ক্ষতির হিসাব',
+        page: const ProfitLossScreen(),
       ),
       _MoreItem(
         icon: Icons.handshake_outlined,

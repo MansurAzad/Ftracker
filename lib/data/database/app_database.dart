@@ -11,6 +11,7 @@ import '../models/cash_book_entry.dart';
 import '../models/directory.dart';
 import '../models/incentive.dart';
 import '../models/installment_sale.dart';
+import '../models/model_cost.dart';
 import '../models/policy.dart';
 import '../models/stock.dart';
 import '../models/sync_conflict.dart';
@@ -18,7 +19,18 @@ import '../models/sync_conflict.dart';
 /// অ্যাপের একমাত্র ডাটাবেজ — সব ডেটা এই একটি SQLite ফাইলে থাকে:
 /// `firoza_tracker.db` (অ্যাপের documents ফোল্ডারে)।
 ///
-/// স্কিমা v4 (আগে v3 ছিল):
+/// স্কিমা v5 (আগে v4 ছিল):
+/// - model_costs          : (ব্র্যান্ড, মডেল)-এর ডিফল্ট ক্রয়মূল্য —
+///   v5-তে নতুন, UNIQUE(brand_id, model)।
+/// - sales.cost_price     : প্রতি বিক্রির ক্রয়মূল্যের স্ন্যাপশট —
+///   v5-তে নতুন, nullable (NULL = অজানা, কখনো ০ নয়)।
+/// - (v4-র সব টেবিল আগের মতোই আছে — নিচে দেখুন।)
+///
+/// মাইগ্রেশন v4 → v5 (onUpgrade): কোনো ডেটা মোছা হয় না —
+/// model_costs টেবিল তৈরি হয়, আর sales-এ cost_price কলাম
+/// যোগ হয় (NULL — পুরোনো বিক্রির ক্রয়মূল্য অজানাই থাকে)।
+///
+/// মাইগ্রেশন v3 → v4 (onUpgrade): কোনো ডেটা মোছা হয় না —
 /// - brand_targets        : ৮ ব্র্যান্ডের মাসিক টার্গেট ও অর্জন —
 ///   v2-তে PRIMARY KEY (brand_id, month), অর্থাৎ প্রতি মাসে
 ///   প্রতি ব্র্যান্ডের আলাদা সারি।
@@ -73,7 +85,7 @@ class AppDatabase {
   static final AppDatabase instance = AppDatabase._();
 
   static const String fileName = 'firoza_tracker.db';
-  static const int schemaVersion = 4;
+  static const int schemaVersion = 5;
 
   Database? _db;
 
@@ -110,7 +122,7 @@ class AppDatabase {
         await db.execute('PRAGMA foreign_keys = ON');
       },
       onCreate: (db, version) async {
-        await _createV4Schema(db);
+        await _createV5Schema(db);
       },
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion < 2) {
@@ -122,13 +134,16 @@ class AppDatabase {
         if (oldVersion < 4) {
           await _migrateV3ToV4(db);
         }
+        if (oldVersion < 5) {
+          await _migrateV4ToV5(db);
+        }
       },
     );
   }
 
-  /// v4 স্কিমা সরাসরি তৈরি (নতুন ইনস্টলের জন্য)।
-  /// v3-র সব টেবিল + v4-র নতুন টেবিল — একসঙ্গে।
-  static Future<void> _createV4Schema(DatabaseExecutor db) async {
+  /// v5 স্কিমা সরাসরি তৈরি (নতুন ইনস্টলের জন্য)।
+  /// v4-র সব টেবিল + v5-র নতুন টেবিল/কলাম — একসঙ্গে।
+  static Future<void> _createV5Schema(DatabaseExecutor db) async {
     await db.execute('''
       CREATE TABLE brand_targets(
         brand_id TEXT NOT NULL,
@@ -202,6 +217,31 @@ class AppDatabase {
     await _createNewTables(db);
     await _createV3Tables(db);
     await _createV4Tables(db);
+    await _createV5Tables(db);
+  }
+
+  /// v5-তে নতুন টেবিল (onCreate ও মাইগ্রেশন — দুই জায়গাতেই)।
+  /// model_costs: (ব্র্যান্ড, মডেল)-এর ডিফল্ট ক্রয়মূল্য —
+  /// এক জোড়ায় একটাই সারি (UNIQUE)।
+  static Future<void> _createV5Tables(DatabaseExecutor db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS model_costs(
+        id TEXT PRIMARY KEY,
+        brand_id TEXT NOT NULL,
+        model TEXT NOT NULL DEFAULT '',
+        default_cost REAL NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE(brand_id, model)
+      )''');
+  }
+
+  /// মাইগ্রেশন v4 → v5 — কোনো ডেটা মোছা হয় না।
+  /// model_costs টেবিল তৈরি হয়, আর sales-এ cost_price
+  /// কলাম যোগ হয় (nullable — পুরোনো বিক্রির ক্রয়মূল্য
+  /// অজানা, NULL-ই থাকে; কখনো ০ বসানো হয় না)।
+  static Future<void> _migrateV4ToV5(Database db) async {
+    await _createV5Tables(db);
+    await _addColumnIfMissing(db, 'sales', 'cost_price REAL');
   }
 
   /// v4-তে নতুন চার টেবিল (onCreate ও মাইগ্রেশন — দুই জায়গাতেই)।
@@ -329,7 +369,7 @@ class AppDatabase {
         created_at TEXT NOT NULL,
         size_bytes INTEGER NOT NULL DEFAULT 0,
         record_count INTEGER NOT NULL DEFAULT 0,
-        format_version INTEGER NOT NULL DEFAULT 4,
+        format_version INTEGER NOT NULL DEFAULT 5,
         checksum TEXT NOT NULL DEFAULT ''
       )''');
   }
@@ -418,7 +458,8 @@ class AppDatabase {
         shop_id TEXT NOT NULL DEFAULT '',
         staff_id TEXT NOT NULL DEFAULT '',
         retailer_id TEXT NOT NULL DEFAULT '',
-        customer_id TEXT NOT NULL DEFAULT ''
+        customer_id TEXT NOT NULL DEFAULT '',
+        cost_price REAL
       )''');
     await db.execute('''
       CREATE TABLE customers(
@@ -768,6 +809,7 @@ class AppDatabase {
         'staff_id': s.staffId,
         'retailer_id': s.retailerId,
         'customer_id': s.customerId,
+        'cost_price': s.costPrice,
       };
 
   /// দ্রষ্টব্য: loadSales() কিস্তি-বিক্রি (InstallmentSale) পড়ে;
@@ -795,6 +837,8 @@ class AppDatabase {
               'staffId': r['staff_id'],
               'retailerId': r['retailer_id'],
               'customerId': r['customer_id'],
+              // NULL / ০ / ঋণাত্মক → null (অজানা); fromJson-ই এই নিয়ম মানে।
+              'costPrice': (r['cost_price'] as num?)?.toDouble(),
             }))
         .toList();
   }
@@ -808,6 +852,49 @@ class AppDatabase {
   Future<void> deleteSaleRecord(String id) async {
     final db = await database;
     await db.delete('sales', where: 'id = ?', whereArgs: [id]);
+  }
+
+  // ---------- মডেলের ডিফল্ট ক্রয়মূল্য (v5) ----------
+  Future<List<ModelCost>> loadModelCosts() async {
+    final db = await database;
+    final rows = await db.query('model_costs', orderBy: 'brand_id ASC, model ASC');
+    return rows
+        .map((r) => ModelCost.fromJson({
+              'id': r['id'],
+              'brandId': r['brand_id'],
+              'model': r['model'],
+              'defaultCost': r['default_cost'],
+              'updatedAt': r['updated_at'],
+            }))
+        .toList();
+  }
+
+  /// (brand_id, model) UNIQUE — একই জোড়ায় আবার সেভ করলে
+  /// পুরোনো সারিটি বদলে যায় (id একই থাকলে replace, নতুন
+  /// id হলে পুরোনো সারিটি মুছে নতুনটি বসে)।
+  Future<void> saveModelCost(ModelCost c) async {
+    final db = await database;
+    await db.transaction((txn) async {
+      await txn.delete('model_costs',
+          where: 'brand_id = ? AND model = ?',
+          whereArgs: [c.brandId, c.model]);
+      await txn.insert(
+        'model_costs',
+        {
+          'id': c.id,
+          'brand_id': c.brandId,
+          'model': c.model,
+          'default_cost': c.defaultCost,
+          'updated_at': c.updatedAt.toIso8601String(),
+        },
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+    });
+  }
+
+  Future<void> deleteModelCost(String id) async {
+    final db = await database;
+    await db.delete('model_costs', where: 'id = ?', whereArgs: [id]);
   }
 
   // ---------- কাস্টমার ----------
@@ -1231,6 +1318,7 @@ class AppDatabase {
     final cashBookEntries = await loadCashBookEntries();
     final bankAccounts = await loadBankAccounts();
     final syncConflicts = await loadSyncConflicts();
+    final modelCosts = await loadModelCosts();
     return {
       'targets': targets.map((e) => e.toJson()).toList(),
       'incentives': incentives.map((e) => e.toJson()).toList(),
@@ -1251,6 +1339,9 @@ class AppDatabase {
           cashBookEntries.map((e) => e.toJson()).toList(),
       'bankAccounts': bankAccounts.map((e) => e.toJson()).toList(),
       'syncConflicts': syncConflicts.map((e) => e.toJson()).toList(),
+      // v5: মডেলের ডিফল্ট ক্রয়মূল্য। sales.cost_price
+      // SaleRecord.toJson-এর ভেতরেই যায় ('sales' কী-তে)।
+      'modelCosts': modelCosts.map((e) => e.toJson()).toList(),
     };
   }
 
@@ -1272,6 +1363,7 @@ class AppDatabase {
     List<CashBookEntry> cashBookEntries = const [],
     List<BankAccount> bankAccounts = const [],
     List<SyncConflict> syncConflicts = const [],
+    List<ModelCost> modelCosts = const [],
   }) {
     // কিছু মুছে ফেলার আগেই সব যাচাই — নষ্ট ডেটা এলে
     // পুরোনো ডেটা অটুট থাকে, কিছুই মোছা হয় না।
@@ -1371,6 +1463,12 @@ class AppDatabase {
         throw const FormatException('ব্যাকআপে id ছাড়া সিঙ্ক সংঘাত আছে।');
       }
     }
+    for (final c in modelCosts) {
+      if (c.id.isEmpty || c.brandId.isEmpty) {
+        throw const FormatException(
+            'ব্যাকআপে ব্র্যান্ড ছাড়া মডেলের ক্রয়মূল্য আছে।');
+      }
+    }
   }
 
   /// রিস্টোর: আগের সব ডেটা মুছে ব্যাকআপের ডেটা বসায়।
@@ -1400,6 +1498,7 @@ class AppDatabase {
     List<CashBookEntry> cashBookEntries = const [],
     List<BankAccount> bankAccounts = const [],
     List<SyncConflict> syncConflicts = const [],
+    List<ModelCost> modelCosts = const [],
   }) async {
     // ১) যাচাই — কিছু মোছার আগেই।
     _validateImport(
@@ -1420,6 +1519,7 @@ class AppDatabase {
       cashBookEntries: cashBookEntries,
       bankAccounts: bankAccounts,
       syncConflicts: syncConflicts,
+      modelCosts: modelCosts,
     );
     // খালি month থাকলে চলতি মাস ধরা হয় (পুরোনো ব্যাকআপের জন্য)।
     final month = _currentMonth();
@@ -1448,6 +1548,7 @@ class AppDatabase {
       await txn.delete('cash_book_entries');
       await txn.delete('bank_accounts');
       await txn.delete('sync_conflicts');
+      await txn.delete('model_costs');
       // backup_records ইচ্ছা করে মোছা হয় না — রিস্টোরের
       // বাইরে থাকে (উপরের ডক দেখুন)।
 
@@ -1591,6 +1692,15 @@ class AppDatabase {
       for (final c in syncConflicts) {
         await txn.insert('sync_conflicts', c.toMap());
       }
+      for (final c in modelCosts) {
+        await txn.insert('model_costs', {
+          'id': c.id,
+          'brand_id': c.brandId,
+          'model': c.model,
+          'default_cost': c.defaultCost,
+          'updated_at': c.updatedAt.toIso8601String(),
+        });
+      }
     });
   }
 
@@ -1622,6 +1732,7 @@ class AppDatabase {
       'cashBookEntries': await c('cash_book_entries'),
       'bankAccounts': await c('bank_accounts'),
       'syncConflicts': await c('sync_conflicts'),
+      'modelCosts': await c('model_costs'),
     };
   }
 }

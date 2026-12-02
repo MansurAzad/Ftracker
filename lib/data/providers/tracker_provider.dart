@@ -12,12 +12,14 @@ import '../models/cash_book_entry.dart';
 import '../models/directory.dart';
 import '../models/incentive.dart';
 import '../models/installment_sale.dart';
+import '../models/model_cost.dart';
 import '../models/policy.dart';
 import '../models/stock.dart';
 import '../models/sync_conflict.dart';
+import '../profit/profit_calc.dart' as profit_calc;
 
 /// অ্যাপের সব ডেটার একমাত্র উৎস। সবকিছু একটি SQLite ডাটাবেজে
-/// (`firoza_tracker.db`, স্কিমা v4) সেভ থাকে — অ্যাপ বন্ধ করলেও
+/// (`firoza_tracker.db`, স্কিমা v5) সেভ থাকে — অ্যাপ বন্ধ করলেও
 /// ডেটা থাকে। প্রতিটি পরিবর্তন সঙ্গে সঙ্গে ডাটাবেজে লেখা হয়।
 ///
 /// আচরণ-পরিবর্তন (v1.2.0+3 → 1.3.0):
@@ -41,7 +43,7 @@ class TrackerProvider extends ChangeNotifier {
     _init();
   }
 
-  static const String appVersion = '1.5.0';
+  static const String appVersion = '1.6.0';
 
   /// মার্জ-সময়ের আইডি তৈরিকারক। foundation স্ট্রিমের
   /// আইডি-সহায়ক ফাইলটি এই মার্জে আসেনি (ওই স্ট্রিমের
@@ -105,6 +107,11 @@ class TrackerProvider extends ChangeNotifier {
   /// (entry_date DESC, created_at DESC)।
   List<CashBookEntry> cashBookEntries = [];
 
+  /// (ব্র্যান্ড, মডেল)-এর ডিফল্ট ক্রয়মূল্য — স্টকে তোলার
+  /// সময় prefill-এর জন্য। লাভের হিসাবে এটি চুপচাপ বসে না
+  /// (profit_calc.dart দেখুন)।
+  List<ModelCost> modelCosts = [];
+
   /// দোকানের ব্যাংক অ্যাকাউন্ট — ওপেনিং ব্যালেন্সসহ।
   List<BankAccount> bankAccounts = [];
 
@@ -155,6 +162,7 @@ class TrackerProvider extends ChangeNotifier {
       policies = await db.loadPolicies();
       cashBookEntries = await db.loadCashBookEntries();
       bankAccounts = await db.loadBankAccounts();
+      modelCosts = await db.loadModelCosts();
       auditLog = await db.loadAuditLog();
       partnerSettings = {
         for (final s in await db.loadPartnerSettings())
@@ -282,6 +290,7 @@ class TrackerProvider extends ChangeNotifier {
       policies.length +
       cashBookEntries.length +
       bankAccounts.length +
+      modelCosts.length +
       partnerSettings.length +
       auditLog.length;
 
@@ -1214,6 +1223,248 @@ class TrackerProvider extends ChangeNotifier {
     await logAction('bank_account', id, 'delete', removedName);
   }
 
+  // ---- লাভ-ক্ষতি (P&L, v5) ----
+  //
+  // নিয়ম (profit_calc.dart-এ সূত্রসহ লেখা):
+  // - প্রতি বিক্রির লাভ = বিক্রয়মূল্য − ক্রয়মূল্য − ফাইন্যান্স ফি
+  //   (EMI হলে; নগদে ফি ০)।
+  // - cost ≤ ০ মানেই অজানা — লাভ null, মোটে ধরা হয় না।
+  // - মডেলের ডিফল্ট cost (ModelCost) লাভের হিসাবে বসে না;
+  //   সেটি শুধু স্টকে তোলার সময় prefill-এর জন্য।
+  // - ইনসেনটিভ মাস/নিয়মভিত্তিক (earnedIncentiveForMonth) —
+  //   প্রতি বিক্রিতে ভাগ করা হয় না; statement-এ আলাদা লাইন।
+
+  /// [brandId] + [model]-এর ডিফল্ট ক্রয়মূল্য — না থাকলে null।
+  /// শুধু স্টকে তোলার সময় prefill-এর জন্য; লাভের হিসাবে
+  /// এটি ব্যবহার করা হয় না (দেখুন costForSale)।
+  double? modelDefaultCost(String brandId, String model) {
+    final m = model.trim();
+    for (final c in modelCosts) {
+      if (c.brandId == brandId && c.model == m) return c.defaultCost;
+    }
+    return null;
+  }
+
+  /// (ব্র্যান্ড, মডেল)-এর ডিফল্ট ক্রয়মূল্য সেভ করে
+  /// (একই জোড়া থাকলে আপডেট হয়)। [cost] ০-এর বেশি হতেই
+  /// হবে — না হলে কিছু সেভ হয় না, lastDatabaseError বসে।
+  Future<void> saveModelCost(
+      String brandId, String model, double cost) async {
+    if (!await ensureDatabaseAvailable()) return;
+    final m = model.trim();
+    if (cost <= 0) {
+      lastDatabaseError = 'ক্রয়মূল্য ০-এর বেশি হতে হবে';
+      notifyListeners();
+      return;
+    }
+    final i = modelCosts.indexWhere(
+        (e) => e.brandId == brandId && e.model == m);
+    final isNew = i < 0;
+    final saved = isNew
+        ? ModelCost(
+            id: newId(),
+            brandId: brandId,
+            model: m,
+            defaultCost: cost,
+            updatedAt: DateTime.now(),
+          )
+        : modelCosts[i].copyWith(
+            defaultCost: cost, updatedAt: DateTime.now());
+    if (isNew) {
+      modelCosts.add(saved);
+    } else {
+      modelCosts[i] = saved;
+    }
+    notifyListeners();
+    await _persist(() => AppDatabase.instance.saveModelCost(saved));
+    await logAction('model_cost', saved.id, isNew ? 'create' : 'update',
+        '$brandId $m');
+  }
+
+  /// মডেলের ডিফল্ট ক্রয়মূল্য মুছে ফেলে।
+  Future<void> removeModelCost(String id) async {
+    if (!await ensureDatabaseAvailable()) return;
+    final i = modelCosts.indexWhere((e) => e.id == id);
+    if (i < 0) return;
+    final removed = modelCosts[i];
+    modelCosts.removeAt(i);
+    notifyListeners();
+    await _persist(() => AppDatabase.instance.deleteModelCost(id));
+    await logAction('model_cost', id, 'delete',
+        '${removed.brandId} ${removed.model}');
+  }
+
+  /// [sale]-এর ক্রয়মূল্য: বিক্রির costPrice (> ০) না হলে
+  /// যুক্ত স্টক আইটেমের cost (> ০) — দুটোই না থাকলে null
+  /// (অজানা)। মডেলের ডিফল্ট cost এখানে বসে না।
+  double? costForSale(SaleRecord sale) {
+    if (sale.costPrice != null && sale.costPrice! > 0) {
+      return sale.costPrice;
+    }
+    if (sale.stockItemId.isNotEmpty) {
+      for (final item in stockItems) {
+        if (item.id == sale.stockItemId && item.cost > 0) {
+          return item.cost;
+        }
+      }
+    }
+    return null;
+  }
+
+  /// [sale]-এর ফাইন্যান্স ফি: যুক্ত কিস্তি-বিক্রির সব
+  /// সেটেলমেন্ট রিসিটের feeAmount-এর যোগফল। নগদ বিক্রি বা
+  /// যুক্ত কিস্তি-বিক্রি না থাকলে ০।
+  double feesForSale(SaleRecord sale) {
+    if (sale.saleType == SaleType.cash ||
+        sale.installmentSaleId.isEmpty) {
+      return 0;
+    }
+    for (final s in installmentSales) {
+      if (s.id == sale.installmentSaleId) {
+        return s.receipts.fold(0.0, (sum, r) => sum + r.feeAmount);
+      }
+    }
+    return 0;
+  }
+
+  /// [sale]-এর লাভের হিসাব (profit_calc.dart দেখুন)।
+  /// ক্রয়মূল্য অজানা হলে ফেরত SaleProfit-এর profit null।
+  profit_calc.SaleProfit profitForSale(SaleRecord sale) =>
+      profit_calc.profitForSale(
+        sale: sale,
+        stockCost: sale.stockItemId.isEmpty
+            ? null
+            : _stockCostById(sale.stockItemId),
+        feeTotal: feesForSale(sale),
+      );
+
+  double? _stockCostById(String stockItemId) {
+    for (final item in stockItems) {
+      if (item.id == stockItemId) return item.cost;
+    }
+    return null;
+  }
+
+  /// ফিল্টার করা বিক্রির লাভের তালিকা — [from]/[to] দিনের
+  /// সীমা (দিনের শুরু/শেষ ধরে, দুই প্রান্তসহ), [brandId]
+  /// ব্র্যান্ড, [channel] নগদ/কিস্তি। কোনো ফিল্টার না দিলে
+  /// সব বিক্রি।
+  List<profit_calc.SaleProfit> profitsForPeriod({
+    DateTime? from,
+    DateTime? to,
+    String? brandId,
+    SaleType? channel,
+  }) {
+    final fromDay = from == null
+        ? null
+        : DateTime(from.year, from.month, from.day);
+    final toDay = to == null
+        ? null
+        : DateTime(to.year, to.month, to.day, 23, 59, 59, 999, 999);
+    final out = <profit_calc.SaleProfit>[];
+    for (final sale in salesRecords) {
+      if (fromDay != null && sale.saleDate.isBefore(fromDay)) continue;
+      if (toDay != null && sale.saleDate.isAfter(toDay)) continue;
+      if (brandId != null && sale.brandId != brandId) continue;
+      if (channel != null && sale.saleType != channel) continue;
+      out.add(profitForSale(sale));
+    }
+    return out;
+  }
+
+  /// এখনো স্টকে থাকা (in_stock) মোবাইলগুলোর ক্রয়মূল্যের
+  /// যোগফল — শুধু cost > ০ আইটেম; অজানা-খরচের আইটেম
+  /// এই মোটে ধরা হয় না (দেখুন unsoldStockUnknownCostCount)।
+  double unsoldStockValue() => inStockItems
+      .where((e) => e.cost > 0)
+      .fold(0.0, (s, e) => s + e.cost);
+
+  /// স্টকে থাকা কিন্তু ক্রয়মূল্য অজানা (cost ≤ ০)
+  /// আইটেমের সংখ্যা — unsoldStockValue-তে ধরা হয়নি।
+  int get unsoldStockUnknownCostCount =>
+      inStockItems.where((e) => e.cost <= 0).length;
+
+  /// [saleId] বিক্রির ক্রয়মূল্য বসায়/বদলায়।
+  /// [cost] null বা ≤ ০ হলে অজানা হয়ে যায় (মুছে যায়)।
+  Future<void> updateSaleCostPrice(String saleId, double? cost) async {
+    if (!await ensureDatabaseAvailable()) return;
+    final i = salesRecords.indexWhere((e) => e.id == saleId);
+    if (i < 0) return;
+    final effective = (cost != null && cost > 0) ? cost : null;
+    final updated = effective == null
+        ? salesRecords[i].copyWith(clearCostPrice: true)
+        : salesRecords[i].copyWith(costPrice: effective);
+    salesRecords[i] = updated;
+    notifyListeners();
+    await _persist(() => AppDatabase.instance.saveSaleRecord(updated));
+    await logAction('sale', saleId, 'update',
+        'costPrice ${effective?.toStringAsFixed(0) ?? 'অজানা'}');
+  }
+
+  /// [stockItemId] স্টক আইটেমের ক্রয়মূল্য বসায়/বদলায়।
+  /// [cost] ০ হলে অজানা (cost ≤ ০ মানেই অজানা); ঋণাত্মক
+  /// হলে কিছু বদলায় না, lastDatabaseError বসে।
+  Future<void> updateStockCost(String stockItemId, double cost) async {
+    if (!await ensureDatabaseAvailable()) return;
+    if (cost < 0) {
+      lastDatabaseError = 'ক্রয়মূল্য ঋণাত্মক হবে না';
+      notifyListeners();
+      return;
+    }
+    final i = stockItems.indexWhere((e) => e.id == stockItemId);
+    if (i < 0) return;
+    final updated = stockItems[i].copyWith(cost: cost);
+    stockItems[i] = updated;
+    notifyListeners();
+    await _persist(() => AppDatabase.instance.saveStockItem(updated));
+    await logAction('stock', stockItemId, 'update',
+        'cost ${cost.toStringAsFixed(0)}');
+  }
+
+  /// [from]–[to] সময়ে ক্যাশ বুকের খরচের মোট (টাকা) —
+  /// ব্যাংক ডিপোজিট খরচ নয়, তাই বাদ যায়। সীমা না দিলে
+  /// সব সময়ের খরচ।
+  double cashExpensesForPeriod({DateTime? from, DateTime? to}) {
+    final fromDay = from == null
+        ? null
+        : DateTime(from.year, from.month, from.day);
+    final toDay = to == null
+        ? null
+        : DateTime(to.year, to.month, to.day, 23, 59, 59, 999, 999);
+    var total = 0.0;
+    for (final e in cashBookEntries) {
+      if (e.type != CashBookEntryType.khoroch || e.isBankDeposit) {
+        continue;
+      }
+      if (fromDay != null && e.entryDate.isBefore(fromDay)) continue;
+      if (toDay != null && e.entryDate.isAfter(toDay)) continue;
+      total += e.amount;
+    }
+    return total;
+  }
+
+  /// [month] ('yyyy-MM') মাসের লাভ-ক্ষতির বিবরণী:
+  /// নিট = Σ বিক্রির লাভ + অর্জিত ইনসেনটিভ − ক্যাশ বুকের খরচ।
+  /// ফি প্রতি বিক্রির লাভেই বাদ গেছে — নিটে আর বাদ যায় না
+  /// (profit_calc.statementForPeriod দেখুন)।
+  profit_calc.ProfitStatement profitStatementForMonth(String month) {
+    final parts = month.split('-');
+    final y = int.tryParse(parts.isNotEmpty ? parts[0] : '') ??
+        DateTime.now().year;
+    final m = int.tryParse(parts.length > 1 ? parts[1] : '') ??
+        DateTime.now().month;
+    final from = DateTime(y, m, 1);
+    final to = DateTime(y, m + 1, 0);
+    final profits = profitsForPeriod(from: from, to: to);
+    final fees = profits.fold(0.0, (s, p) => s + p.feeTotal);
+    return profit_calc.statementForPeriod(
+      sales: profits,
+      earnedIncentive: earnedIncentiveForMonth(month),
+      cashExpenses: monthlyKhorochTotal(month).toDouble(),
+      totalFees: fees,
+    );
+  }
+
   // ---- ব্যাকআপ রেকর্ড (মেটাডেটা, P1-10) ----
 
   /// অ্যাপে তৈরি একটি ব্যাকআপ ফাইলের মেটাডেটা সেভ করে।
@@ -1247,6 +1498,9 @@ class TrackerProvider extends ChangeNotifier {
         'auditLog': auditLog.map((e) => e.toJson()).toList(),
         'partnerSettings':
             partnerSettings.values.map((e) => e.toJson()).toList(),
+        // v5: মডেলের ডিফল্ট ক্রয়মূল্য। sales.costPrice
+        // SaleRecord.toJson-এর ভেতরেই যায় ('sales' কী-তে)।
+        'modelCosts': modelCosts.map((e) => e.toJson()).toList(),
       };
 
   /// যাচাই করা ব্যাকআপ JSON থেকে সব ডেটা রিস্টোর করে —
@@ -1254,7 +1508,9 @@ class TrackerProvider extends ChangeNotifier {
   /// v1 ব্যাকআপে stockItems/sales/customers থাকে না, v1/v2-তে
   /// shops/staff/retailers/policies/auditLog/partnerSettings
   /// থাকে না, v1/v2/v3-তে users/cashBookEntries/bankAccounts/
-  /// syncConflicts থাকে না — তখন খালি তালিকা ধরা হয়।
+  /// syncConflicts থাকে না, v1–v4-তে modelCosts থাকে না —
+  /// তখন খালি তালিকা ধরা হয় (পুরোনো ব্যাকআপেও রিস্টোর চলে)।
+  /// পুরোনো বিক্রির costPrice না থাকলে null (অজানা) ধরা হয়।
   /// backupRecords রিস্টোর হয় না (এই ডিভাইসের মেটাডেটা
   /// অটুট থাকে)। users ও syncConflicts-এর কোনো ইন-মেমরি
   /// তালিকা এই প্রোভাইডারে নেই (users LockProvider-এ থাকে)
@@ -1291,6 +1547,8 @@ class TrackerProvider extends ChangeNotifier {
     final newBankAccounts = parse('bankAccounts', BankAccount.fromJson);
     final newSyncConflicts =
         parse('syncConflicts', SyncConflict.fromJson);
+    // v5-তে নতুন অংশ (v1–v4 ব্যাকআপে না থাকলে খালি তালিকা)।
+    final newModelCosts = parse('modelCosts', ModelCost.fromJson);
 
     targets = newTargets;
     incentives = newIncentives;
@@ -1309,6 +1567,7 @@ class TrackerProvider extends ChangeNotifier {
     partnerSettings = {
       for (final s in newPartnerSettings) s.partnerId: s,
     };
+    modelCosts = newModelCosts;
     notifyListeners();
 
     if (databaseAvailable) {
@@ -1330,6 +1589,7 @@ class TrackerProvider extends ChangeNotifier {
         cashBookEntries: newCashBookEntries,
         bankAccounts: newBankAccounts,
         syncConflicts: newSyncConflicts,
+        modelCosts: newModelCosts,
       );
       // ডাটাবেজে আসলে যা বসলো, মেমরিতে ঠিক তাই পড়া।
       targets = _orderTargets(await AppDatabase.instance.loadTargets());
@@ -1351,6 +1611,7 @@ class TrackerProvider extends ChangeNotifier {
         for (final s in await AppDatabase.instance.loadPartnerSettings())
           s.partnerId: s,
       };
+      modelCosts = await AppDatabase.instance.loadModelCosts();
       lastDatabaseError = null;
     }
     // রিস্টোর করা ডেটায় নির্বাচিত মাসের সারি না থাকলে বানানো।

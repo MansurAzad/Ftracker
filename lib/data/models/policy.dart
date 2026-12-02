@@ -193,7 +193,7 @@ class BackupRecord {
     required this.createdAt,
     this.sizeBytes = 0,
     this.recordCount = 0,
-    this.formatVersion = 4,
+    this.formatVersion = 5,
     this.checksum = '',
   });
 
@@ -213,7 +213,7 @@ class BackupRecord {
         createdAt: _dt(j['createdAt']),
         sizeBytes: _i(j['sizeBytes']),
         recordCount: _i(j['recordCount']),
-        formatVersion: _i(j['formatVersion'], 4),
+        formatVersion: _i(j['formatVersion'], 5),
         checksum: _s(j['checksum']),
       );
 }

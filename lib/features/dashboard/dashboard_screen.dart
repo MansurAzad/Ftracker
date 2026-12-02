@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import 'package:fl_chart/fl_chart.dart';
 import '../../data/models/incentive.dart';
+import '../../data/profit/profit_calc.dart' as profit_calc;
 import '../../data/providers/tracker_provider.dart';
 import '../../core/utils/formatters.dart';
 import '../../core/constants/brands.dart';
@@ -10,6 +11,7 @@ import '../../core/theme/app_theme.dart';
 import '../../widgets/brand_card.dart';
 import '../settings/settings_screen.dart';
 import '../brands/brand_detail_screen.dart';
+import '../profit_loss/profit_loss_screen.dart';
 
 /// ড্যাশবোর্ড — মাসের হিসাব, কিস্তি সেটেলমেন্ট, ব্র্যান্ড
 /// অনুযায়ী অগ্রগতি। উপরে সময়কাল বাছাই করা যায়: এই মাস,
@@ -350,6 +352,57 @@ class _S extends State<DashboardScreen> {
                   color: AppColors.danger),
             ],
           ),
+          const SizedBox(height: 20),
+          // ---- লাভ-ক্ষতি — চলতি মাসের সারসংক্ষেপ ----
+          // profitStatementForMonth(চলতি মাস) — ড্যাশবোর্ডের
+          // নির্বাচিত সময়কালের সঙ্গে এর সম্পর্ক নেই; এটি
+          // সবসময় চলতি মাসের হিসাব দেখায়। ট্যাপ করলে
+          // লাভ-ক্ষতির পূর্ণ স্ক্রিন খোলে।
+          Builder(builder: (context) {
+            final now = DateTime.now();
+            final plMonth = TrackerProvider.currentMonth();
+            final plStatement = p.profitStatementForMonth(plMonth);
+            final plProfits = p.profitsForPeriod(
+              from: DateTime(now.year, now.month, 1),
+              to: DateTime(now.year, now.month + 1, 0),
+            );
+            final plUnknown =
+                profit_calc.summarize(plProfits).unknownCount;
+            final plIsLoss = plStatement.netProfit < 0;
+            final plColor =
+                plIsLoss ? AppColors.danger : AppColors.success;
+            final plSoft = plIsLoss
+                ? AppColors.dangerSoft
+                : AppColors.successSoft;
+            return Card(
+              color: plSoft,
+              child: ListTile(
+                leading: Icon(
+                    plIsLoss
+                        ? Icons.trending_down_outlined
+                        : Icons.trending_up_outlined,
+                    color: plColor,
+                    size: 28),
+                title: Text(
+                    'লাভ-ক্ষতি — ${TrackerProvider.monthLabel(plMonth)}',
+                    style: const TextStyle(fontWeight: FontWeight.w700)),
+                subtitle: Text(
+                  'খরচের পর নিট: ${plIsLoss ? 'ক্ষতি ${Fmt.taka(-plStatement.netProfit)}' : Fmt.taka(plStatement.netProfit)}'
+                  ' • বিক্রির লাভ ${Fmt.taka(plStatement.grossSaleProfit)}'
+                  ' • ইনসেনটিভ ${Fmt.taka(plStatement.earnedIncentive)}'
+                  ' • খরচ ${Fmt.taka(plStatement.cashExpenses)}'
+                  '${plUnknown > 0 ? '\n$plUnknown টি বিক্রির ক্রয়মূল্য অজানা — নিটে ধরা হয়নি' : ''}',
+                ),
+                trailing: const Icon(Icons.chevron_right,
+                    color: AppColors.textSecondary),
+                onTap: () => Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                      builder: (_) => const ProfitLossScreen()),
+                ),
+              ),
+            );
+          }),
           const SizedBox(height: 20),
           Text('টার্গেট বনাম অর্জন (পিস) — $periodLabel',
               style:

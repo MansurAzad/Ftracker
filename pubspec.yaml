@@ -1,7 +1,7 @@
 name: firoza_incentive_tracker
 description: Firoza Enterprise - Incentive & Target Tracker with installment (EMI) sale and finance-partner settlement tracking for 8 mobile brands.
 publish_to: 'none'
-version: 1.5.0+6
+version: 1.6.0+7
 environment:
   sdk: '>=3.3.0 <4.0.0'
 dependencies:

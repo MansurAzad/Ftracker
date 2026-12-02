@@ -7,10 +7,13 @@ import 'package:provider/provider.dart';
 import '../../core/constants/brands.dart';
 import '../../core/constants/finance_partners.dart';
 import '../../core/utils/formatters.dart';
+import '../../data/models/installment_sale.dart';
+import '../../data/models/stock.dart';
 import '../../data/providers/tracker_provider.dart';
 import '../../data/receipts/sale_receipt.dart';
 import '../../widgets/installment_card.dart';
 import '../../widgets/role_guard.dart';
+import '../sales/sale_profit_box.dart';
 import 'edit_installment_sale_screen.dart';
 import 'partners_screen.dart';
 import 'record_receipt_screen.dart';
@@ -62,6 +65,47 @@ class InstallmentDetailScreen extends StatelessWidget {
     } else {
       await Share.shareXFiles([XFile(path)]);
     }
+  }
+
+  /// এই কিস্তি-বিক্রির লাভের বাক্স। বিক্রির তালিকায় যুক্ত
+  /// SaleRecord থাকলে সেটি দিয়ে হিসাব হয় — ক্রয়মূল্য
+  /// বসানো/বদলানো যায়, আর স্ক্রিনটি প্রোভাইডার দেখে
+  /// (watch) বলে সেভের পর লাভ নিজে থেকে আপডেট হয়।
+  /// যুক্ত রেকর্ড না থাকলে (কিস্তি তালিকা থেকে যোগ করা
+  /// পুরোনো বিক্রি) IMEI দিয়ে স্টক মিলিয়ে শুধু দেখার
+  /// হিসাব বানানো হয় — ক্রয়মূল্য বসানো যায় না, কারণ
+  /// রাখার জায়গা (SaleRecord) নেই। বিক্রয়মূল্য সবসময়
+  /// পুরো দাম (sale.totalPrice), শুধু ডাউন পেমেন্ট নয়।
+  Widget _profitBox(TrackerProvider p, InstallmentSale sale) {
+    final linked = p.salesRecords
+        .where((e) => e.installmentSaleId == sale.id)
+        .toList();
+    if (linked.isNotEmpty) {
+      return SaleProfitBox(sale: linked.first);
+    }
+    String stockId = '';
+    for (final item in p.stockItems) {
+      if (item.imei.isNotEmpty && item.imei == sale.imei) {
+        stockId = item.id;
+        break;
+      }
+    }
+    return SaleProfitBox(
+      sale: SaleRecord(
+        id: '',
+        brandId: sale.brandId,
+        model: sale.model,
+        imei: sale.imei,
+        saleDate: sale.saleDate,
+        saleType: SaleType.emi,
+        totalPrice: sale.totalPrice,
+        amountPaid: sale.downPayment,
+        partnerId: sale.partnerId,
+        installmentSaleId: sale.id,
+        stockItemId: stockId,
+      ),
+      editable: false,
+    );
   }
 
   @override
@@ -207,6 +251,8 @@ class InstallmentDetailScreen extends StatelessWidget {
           row('ব্যাংকে এসেছে', Fmt.taka(sale.partnerReceived)),
           row('এখনো বাকি', Fmt.taka(sale.partnerOutstanding),
               bold: true),
+          const SizedBox(height: 12),
+          _profitBox(p, sale),
           if (sale.receipts
                   .fold(0.0, (s, r) => s + r.feeAmount) >
               0)

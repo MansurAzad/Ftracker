@@ -158,6 +158,13 @@ class SaleRecord {
   final String retailerId;
   final String customerId;
 
+  /// এই বিক্রির ক্রয়মূল্যের স্ন্যাপশট/ওভাররাইড (টাকা)।
+  /// null = অজানা — কখনো ০ ধরা হয় না (cost ≤ ০ মানেই
+  /// অজানা, profit_calc.dart দেখুন)। স্টকের cost থেকে
+  /// আলাদা: বিক্রির সময়ের ক্রয়মূল্য এখানে আটকে থাকে,
+  /// পরে স্টকের cost বদলালেও বিক্রির লাভ বদলায় না।
+  final double? costPrice;
+
   const SaleRecord({
     required this.id,
     required this.brandId,
@@ -177,6 +184,7 @@ class SaleRecord {
     this.staffId = '',
     this.retailerId = '',
     this.customerId = '',
+    this.costPrice,
   });
 
   /// বিক্রির মাস ('yyyy-MM') — টার্গেটের অর্জন হিসাবের জন্য।
@@ -205,6 +213,8 @@ class SaleRecord {
     String? staffId,
     String? retailerId,
     String? customerId,
+    double? costPrice,
+    bool clearCostPrice = false,
   }) =>
       SaleRecord(
         id: id,
@@ -225,6 +235,8 @@ class SaleRecord {
         staffId: staffId ?? this.staffId,
         retailerId: retailerId ?? this.retailerId,
         customerId: customerId ?? this.customerId,
+        costPrice:
+            clearCostPrice ? null : (costPrice ?? this.costPrice),
       );
 
   Map<String, dynamic> toJson() => {
@@ -246,6 +258,7 @@ class SaleRecord {
         'staffId': staffId,
         'retailerId': retailerId,
         'customerId': customerId,
+        'costPrice': costPrice,
       };
 
   factory SaleRecord.fromJson(Map<String, dynamic> j) => SaleRecord(
@@ -267,6 +280,11 @@ class SaleRecord {
         staffId: _s(j['staffId']),
         retailerId: _s(j['retailerId']),
         customerId: _s(j['customerId']),
+        // পুরোনো ব্যাকআপে 'costPrice' কী নেই — তখন null (অজানা)।
+        // ০ বা ঋণাত্মক মানও অজানা ধরা হয়, কখনো ০ খরচ নয়।
+        costPrice: j['costPrice'] == null
+            ? null
+            : ((_d(j['costPrice']) > 0) ? _d(j['costPrice']) : null),
       );
 }
 

@@ -13,7 +13,9 @@ import '../../data/models/stock.dart';
 import '../../data/providers/tracker_provider.dart';
 import '../../widgets/empty_state.dart';
 import '../../widgets/stat_card.dart';
+import '../sales/sale_profit_box.dart';
 import 'add_stock_screen.dart';
+import 'model_costs_screen.dart';
 
 /// স্টক তালিকা — ব্র্যান্ড ও অবস্থা অনুযায়ী ফিল্টার, মডেল/IMEI
 /// দিয়ে খোঁজা, ওপরে ব্র্যান্ড/মডেলভিত্তিক লাইভ স্টক সংখ্যা।
@@ -100,29 +102,37 @@ class _S extends State<StockScreen> {
   }
 
   void _showDetail(TrackerProvider p, StockItem item) {
-    final linkedSale = _hasLinkedSale(p, item);
-    final canReturn =
-        item.status == StockStatus.sold && !linkedSale;
+    // ডায়ালগটি প্রোভাইডার দেখে (watch) — ক্রয়মূল্য বদলালে
+    // notifyListeners-এ ডায়ালগের ভেতরের দামও আবার আঁকা হয়।
     showDialog<void>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: Text(item.model),
+      builder: (dialogContext) {
+        final pw = dialogContext.watch<TrackerProvider>();
+        final found =
+            pw.stockItems.where((e) => e.id == item.id).toList();
+        final cur = found.isEmpty ? item : found.first;
+        final linkedSale = _hasLinkedSale(pw, cur);
+        final canReturn =
+            cur.status == StockStatus.sold && !linkedSale;
+        return AlertDialog(
+        title: Text(cur.model),
         content: SingleChildScrollView(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
-              _row('ব্র্যান্ড', _brandName(item.brandId)),
-              _row('IMEI', item.imei),
-              _row('কেনা দাম', Fmt.taka(item.cost)),
-              if (item.supplier.isNotEmpty)
-                _row('সরবরাহকারী', item.supplier),
-              _row('স্টকে ঢুকেছে', Fmt.date(item.stockInDate)),
-              _row('অবস্থা', item.status.labelBn),
-              if (item.saleId != null && item.saleId!.isNotEmpty)
-                _row('বিক্রির আইডি', item.saleId!),
+              _row('ব্র্যান্ড', _brandName(cur.brandId)),
+              _row('IMEI', cur.imei),
+              _row('কেনা দাম',
+                  cur.cost > 0 ? Fmt.taka(cur.cost) : 'অজানা'),
+              if (cur.supplier.isNotEmpty)
+                _row('সরবরাহকারী', cur.supplier),
+              _row('স্টকে ঢুকেছে', Fmt.date(cur.stockInDate)),
+              _row('অবস্থা', cur.status.labelBn),
+              if (cur.saleId != null && cur.saleId!.isNotEmpty)
+                _row('বিক্রির আইডি', cur.saleId!),
               const SizedBox(height: 12),
-              if (item.status == StockStatus.sold) ...[
+              if (cur.status == StockStatus.sold) ...[
                 const Text(
                   'বিক্রি হয়ে যাওয়া ফোন ফেরত নিতে হলে আগে তার '
                   'বিক্রিটি মুছতে হয় (বিক্রি তালিকা থেকে)। বিক্রি '
@@ -148,16 +158,22 @@ class _S extends State<StockScreen> {
           ),
         ),
         actions: [
+          TextButton.icon(
+            onPressed: () => showEditStockCostDialog(dialogContext, cur),
+            icon: const Icon(Icons.edit_outlined, size: 18),
+            label: const Text('ক্রয়মূল্য বদলান'),
+          ),
           TextButton(
               onPressed: () => Navigator.pop(dialogContext),
               child: const Text('বন্ধ করুন')),
           if (canReturn)
             FilledButton(
-              onPressed: () => _markReturned(p, item),
+              onPressed: () => _markReturned(pw, cur),
               child: const Text('ফেরত হিসেবে চিহ্নিত করুন'),
             ),
         ],
-      ),
+        );
+      },
     );
   }
 
@@ -288,6 +304,19 @@ class _S extends State<StockScreen> {
             ),
           ),
           const SizedBox(height: 12),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: OutlinedButton.icon(
+              onPressed: () => Navigator.push(
+                context,
+                MaterialPageRoute(
+                    builder: (_) => const ModelCostsScreen()),
+              ),
+              icon: const Icon(Icons.price_change_outlined, size: 18),
+              label: const Text('মডেলের ডিফল্ট ক্রয়মূল্য'),
+            ),
+          ),
+          const SizedBox(height: 12),
           if (p.stockItems.isEmpty)
             const SizedBox(
               height: 260,
@@ -331,13 +360,25 @@ class _S extends State<StockScreen> {
                       style: const TextStyle(fontWeight: FontWeight.w700)),
                   subtitle: Text(
                       '${brand.name} • IMEI: ${item.imei}\n'
-                      'কেনা দাম: ${Fmt.taka(item.cost)} • ${Fmt.date(item.stockInDate)}'),
+                      'কেনা দাম: ${item.cost > 0 ? Fmt.taka(item.cost) : 'অজানা'} • ${Fmt.date(item.stockInDate)}'),
                   isThreeLine: true,
-                  trailing: Chip(
-                    label: Text(item.status.labelBn,
-                        style: const TextStyle(fontSize: 11)),
-                    backgroundColor: statusColor.withValues(alpha: 0.12),
-                    side: BorderSide.none,
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      IconButton(
+                        tooltip: 'ক্রয়মূল্য বদলান',
+                        icon: const Icon(Icons.edit_outlined, size: 20),
+                        onPressed: () =>
+                            showEditStockCostDialog(context, item),
+                      ),
+                      Chip(
+                        label: Text(item.status.labelBn,
+                            style: const TextStyle(fontSize: 11)),
+                        backgroundColor:
+                            statusColor.withValues(alpha: 0.12),
+                        side: BorderSide.none,
+                      ),
+                    ],
                   ),
                   onTap: () => _showDetail(p, item),
                 ),

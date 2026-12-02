@@ -17,6 +17,7 @@ import '../installments/edit_installment_sale_screen.dart';
 import '../../widgets/empty_state.dart';
 import '../../widgets/role_guard.dart';
 import 'add_sale_screen.dart';
+import 'sale_profit_box.dart';
 
 /// সব বিক্রির তালিকা — নগদ + কিস্তি (EMI) একসঙ্গে।
 /// ট্যাপ করলে বিস্তারিত দেখা যায়; EMI বিক্রিতে সংশ্লিষ্ট
@@ -109,51 +110,66 @@ class _S extends State<SalesScreen> {
   }
 
   void _showDetail(TrackerProvider p, SaleRecord s) {
-    final emiSale = _linkedEmiSale(p, s);
-    Widget row(String label, String value, {bool bold = false}) =>
-        Padding(
-          padding: const EdgeInsets.symmetric(vertical: 4),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Text(label,
-                  style: const TextStyle(color: AppColors.textSecondary)),
-              Flexible(
-                child: Text(value,
-                    textAlign: TextAlign.right,
-                    style: TextStyle(
-                        fontWeight:
-                            bold ? FontWeight.w800 : FontWeight.w600)),
-              ),
-            ],
-          ),
-        );
+    // ডায়ালগটি প্রোভাইডার দেখে (watch) — ক্রয়মূল্য বদলালে
+    // notifyListeners-এ ডায়ালগের ভেতরের লাভের বাক্সও আবার
+    // আঁকা হয় (SaleProfitBox নিজেও watch করে)।
     showDialog<void>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: Text(s.model),
+      builder: (dialogContext) {
+        final pw = dialogContext.watch<TrackerProvider>();
+        final found =
+            pw.salesRecords.where((e) => e.id == s.id).toList();
+        final cur = found.isEmpty ? s : found.first;
+        final emiSale = _linkedEmiSale(pw, cur);
+        Widget row(String label, String value, {bool bold = false}) =>
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text(label,
+                      style:
+                          const TextStyle(color: AppColors.textSecondary)),
+                  Flexible(
+                    child: Text(value,
+                        textAlign: TextAlign.right,
+                        style: TextStyle(
+                            fontWeight: bold
+                                ? FontWeight.w800
+                                : FontWeight.w600)),
+                  ),
+                ],
+              ),
+            );
+        return AlertDialog(
+        title: Text(cur.model),
         content: SingleChildScrollView(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             mainAxisSize: MainAxisSize.min,
             children: [
-              row('ধরন', s.saleType.labelBn),
-              row('ব্র্যান্ড', _brandName(s.brandId)),
-              if (s.imei.isNotEmpty) row('IMEI', s.imei),
-              row('ক্রেতা', s.customerName),
-              if (s.customerPhone.isNotEmpty)
-                row('ক্রেতার মোবাইল', s.customerPhone),
-              row('বিক্রির তারিখ', Fmt.date(s.saleDate)),
-              row('মোট দাম', Fmt.taka(s.totalPrice), bold: true),
+              row('ধরন', cur.saleType.labelBn),
+              row('ব্র্যান্ড', _brandName(cur.brandId)),
+              if (cur.imei.isNotEmpty) row('IMEI', cur.imei),
+              row('ক্রেতা', cur.customerName),
+              if (cur.customerPhone.isNotEmpty)
+                row('ক্রেতার মোবাইল', cur.customerPhone),
+              row('বিক্রির তারিখ', Fmt.date(cur.saleDate)),
+              row('মোট দাম', Fmt.taka(cur.totalPrice), bold: true),
               row(
-                  s.saleType == SaleType.emi
+                  cur.saleType == SaleType.emi
                       ? 'ডাউন পেমেন্ট (সঙ্গে সঙ্গে পাওয়া)'
                       : 'পরিশোধ করা হয়েছে',
-                  Fmt.taka(s.amountPaid)),
-              row('বাকি', Fmt.taka(s.outstanding), bold: true),
-              if (s.saleType == SaleType.emi && s.partnerId.isNotEmpty)
+                  Fmt.taka(cur.amountPaid)),
+              row('বাকি', Fmt.taka(cur.outstanding), bold: true),
+              const SizedBox(height: 12),
+              // লাভের হিসাব — বিক্রয়মূল্য এখানে পুরো দাম
+              // (EMI-তে ডাউন পেমেন্ট + পার্টনারের পাওনা),
+              // শুধু ডাউন পেমেন্ট নয়।
+              SaleProfitBox(sale: cur),
+              if (cur.saleType == SaleType.emi && cur.partnerId.isNotEmpty)
                 row('ফাইন্যান্স পার্টনার',
-                    partnerNameFor(s.partnerId, '')),
+                    partnerNameFor(cur.partnerId, '')),
               if (emiSale != null) ...[
                 const Divider(height: 24),
                 const Text('কিস্তি সেটেলমেন্টের অবস্থা',
@@ -173,7 +189,7 @@ class _S extends State<SalesScreen> {
                       color: AppColors.textSecondary, fontSize: 12),
                 ),
               ],
-              if (s.saleType == SaleType.emi && emiSale == null) ...[
+              if (cur.saleType == SaleType.emi && emiSale == null) ...[
                 const SizedBox(height: 8),
                 const Text(
                   'এই EMI বিক্রির সঙ্গে যুক্ত কিস্তি-বিক্রির রেকর্ডটি '
@@ -183,13 +199,13 @@ class _S extends State<SalesScreen> {
                       color: AppColors.textSecondary, fontSize: 12),
                 ),
               ],
-              if (s.note.isNotEmpty) ...[
+              if (cur.note.isNotEmpty) ...[
                 const SizedBox(height: 8),
-                Text('নোট: ${s.note}',
+                Text('নোট: ${cur.note}',
                     style: const TextStyle(
                         color: AppColors.textSecondary)),
               ],
-              if (s.saleType == SaleType.emi) ...[
+              if (cur.saleType == SaleType.emi) ...[
                 const SizedBox(height: 12),
                 const Text(
                   'এই বিক্রি মুছলে যুক্ত কিস্তি-বিক্রির রেকর্ডটি '
@@ -209,16 +225,16 @@ class _S extends State<SalesScreen> {
               SaleReceipt.showShareSheet(
                 context,
                 SaleReceipt.forSaleRecord(
-                  sale: s,
+                  sale: cur,
                   emiSale: emiSale,
-                  shopName: _shopName(p, s),
+                  shopName: _shopName(pw, cur),
                 ),
               );
             },
             icon: const Icon(Icons.receipt_outlined, size: 18),
             label: const Text('রসিদ'),
           ),
-          if (s.saleType == SaleType.emi && emiSale != null)
+          if (cur.saleType == SaleType.emi && emiSale != null)
             TextButton(
               onPressed: () {
                 Navigator.pop(dialogContext);
@@ -241,7 +257,7 @@ class _S extends State<SalesScreen> {
             FilledButton(
               style: FilledButton.styleFrom(
                   backgroundColor: AppColors.danger),
-              onPressed: () => _deleteSale(p, s),
+              onPressed: () => _deleteSale(pw, cur),
               child: const Text('বিক্রিটি মুছুন'),
             )
           else
@@ -252,7 +268,8 @@ class _S extends State<SalesScreen> {
                   color: AppColors.textSecondary, fontSize: 12),
             ),
         ],
-      ),
+        );
+      },
     );
   }
 
@@ -351,6 +368,21 @@ class _S extends State<SalesScreen> {
                 orElse: () => kBrands.first,
               );
               final isEmi = s.saleType == SaleType.emi;
+              // প্রতি সারিতে ছোট লাভের লাইন — জানা থাকলে লাভ/ক্ষতি,
+              // ক্রয়মূল্য অজানা হলে "লাভ অজানা" (কখনো ৳০ নয়)।
+              final pr = p.profitForSale(s);
+              final String profitLabel;
+              final Color profitColor;
+              if (pr.profit == null) {
+                profitLabel = 'লাভ অজানা';
+                profitColor = AppColors.textSecondary;
+              } else if (pr.isLoss) {
+                profitLabel = 'ক্ষতি ${Fmt.taka(-pr.profit!)}';
+                profitColor = AppColors.danger;
+              } else {
+                profitLabel = 'লাভ ${Fmt.taka(pr.profit!)}';
+                profitColor = AppColors.success;
+              }
               return Card(
                 child: ListTile(
                   leading: CircleAvatar(
@@ -372,13 +404,25 @@ class _S extends State<SalesScreen> {
                       '\nপরিশোধ: ${Fmt.taka(s.amountPaid)}'
                       '${s.outstanding > 0 ? ' • বাকি: ${Fmt.taka(s.outstanding)}' : ''}'),
                   isThreeLine: true,
-                  trailing: Chip(
-                    label: Text(s.saleType.labelBn,
-                        style: const TextStyle(fontSize: 11)),
-                    backgroundColor: isEmi
-                        ? AppColors.infoSoft
-                        : AppColors.successSoft,
-                    side: BorderSide.none,
+                  trailing: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: [
+                      Chip(
+                        label: Text(s.saleType.labelBn,
+                            style: const TextStyle(fontSize: 11)),
+                        backgroundColor: isEmi
+                            ? AppColors.infoSoft
+                            : AppColors.successSoft,
+                        side: BorderSide.none,
+                      ),
+                      const SizedBox(height: 4),
+                      Text(profitLabel,
+                          style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                              color: profitColor)),
+                    ],
                   ),
                   onTap: () => _showDetail(p, s),
                 ),

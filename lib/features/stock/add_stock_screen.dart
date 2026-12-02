@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/constants/brands.dart';
+import '../../core/theme/app_theme.dart';
 import '../../core/utils/formatters.dart';
 import '../../core/utils/ids.dart';
 import '../../core/utils/imei.dart';
@@ -34,6 +35,28 @@ class _S extends State<AddStockScreen> {
   final supplier = TextEditingController();
   String? error;
   String? imeiFieldError;
+
+  /// কেনা দামের ঘরটি মডেলের ডিফল্ট দাম থেকে ভরা হয়েছে কি না
+  /// — ভরা থাকলে ঘরের নিচে হিন্ট দেখানো হয়, আর ব্যবহারকারী
+  /// নিজে ঘরটি ছুঁলেই হিন্টটি সরে যায়।
+  bool _costPrefilled = false;
+
+  /// ব্র্যান্ড + মডেল মিলে ডিফল্ট ক্রয়মূল্য থাকলে কেনা দামের
+  /// ঘরে বসিয়ে দেয় — শুধু ঘরটি এখনো খালি থাকলেই, কখনো
+  /// ব্যবহারকারীর লেখা মুছে নয়।
+  void _maybePrefillCost() {
+    if (cost.text.trim().isNotEmpty) return;
+    final m = model.text.trim();
+    if (m.isEmpty) return;
+    final d =
+        context.read<TrackerProvider>().modelDefaultCost(brandId, m);
+    if (d == null) return;
+    setState(() {
+      cost.text =
+          d.truncateToDouble() == d ? d.toInt().toString() : d.toString();
+      _costPrefilled = true;
+    });
+  }
 
   @override
   void dispose() {
@@ -155,12 +178,16 @@ class _S extends State<AddStockScreen> {
                 .map((b) =>
                     DropdownMenuItem(value: b.id, child: Text(b.name)))
                 .toList(),
-            onChanged: (v) => setState(() => brandId = v!),
+            onChanged: (v) {
+              setState(() => brandId = v!);
+              _maybePrefillCost();
+            },
           ),
           const SizedBox(height: 12),
           TextField(
             controller: model,
             decoration: _dec('মডেল', 'যেমন: Redmi Note 13'),
+            onChanged: (_) => _maybePrefillCost(),
           ),
           const SizedBox(height: 12),
           Row(
@@ -196,7 +223,18 @@ class _S extends State<AddStockScreen> {
             controller: cost,
             keyboardType: TextInputType.number,
             decoration: _dec('কেনা দাম (৳)'),
+            onChanged: (_) {
+              if (_costPrefilled) setState(() => _costPrefilled = false);
+            },
           ),
+          if (_costPrefilled) ...[
+            const SizedBox(height: 4),
+            const Text(
+              'মডেলের ডিফল্ট ক্রয়মূল্য থেকে বসানো হয়েছে — বদলাতে পারেন',
+              style: TextStyle(
+                  color: AppColors.textSecondary, fontSize: 12),
+            ),
+          ],
           const SizedBox(height: 12),
           TextField(
             controller: supplier,

@@ -31,8 +31,9 @@
 //      retailers / policies / users / cashBookEntries /
 //      bankAccounts / auditLog / syncConflicts → createdAt;
 //      claims → date; installmentSales / sales → saleDate;
-//      stockItems → stockInDate; cashBookEntries-এ entryDate-ও
-//      আছে, তবে createdAt-ই নেওয়া হয়। targets /
+//      stockItems → stockInDate; modelCosts → updatedAt.
+//      cashBookEntries-এ entryDate-ও আছে, তবে createdAt-ই
+//      নেওয়া হয়। targets /
 //      incentives / partnerSettings-এ কোনো সময়ের ফিল্ড নেই —
 //      সেগুলোতে শুধু content hash দিয়ে পার্থক্য ধরা হয়, আর
 //      সংঘাতে remote জেতে (উপরের নিয়ম)।
@@ -106,6 +107,7 @@ import '../models/cash_book_entry.dart';
 import '../models/directory.dart';
 import '../models/incentive.dart';
 import '../models/installment_sale.dart';
+import '../models/model_cost.dart';
 import '../models/policy.dart';
 import '../models/stock.dart';
 import '../models/sync_conflict.dart';
@@ -214,11 +216,11 @@ class SyncService {
   /// null মানে কখনো সিঙ্ক হয়নি।
   static const String _lastSyncKey = 'sync_last_sync_at';
 
-  /// সিঙ্ক ফাইলের appVersion — pubspec.yaml-এর 1.5.0+6 থেকে।
+  /// সিঙ্ক ফাইলের appVersion — pubspec.yaml-এর 1.6.0+7 থেকে।
   /// তথ্যমূলক মাত্র (validateBackup এটি যাচাই করে না)।
-  /// TrackerProvider.appVersion ('1.5.0')-এর সঙ্গে মিলিয়ে
+  /// TrackerProvider.appVersion ('1.6.0')-এর সঙ্গে মিলিয়ে
   /// রাখা হয়েছে — দুটোই একই সংস্করণ দেখায়।
-  static const String appVersion = '1.5.0';
+  static const String appVersion = '1.6.0';
 
   // ---------- Google Drive হুক-পয়েন্ট (ঐচ্ছিক, বন্ধ) ----------
   //
@@ -321,6 +323,20 @@ class SyncService {
         parse: SaleRecord.fromJson,
         toJson: (v) => v.toJson(),
         save: (v) => db.saveSaleRecord(v),
+      ),
+      // মডেলের ডিফল্ট ক্রয়মূল্য (v1.6.0) — ব্যাকআপে
+      // (exportAll/importAll) আগেই ছিল, সিঙ্কের মার্জে
+      // এনটিটি হিসেবে যোগ হলো। timeKey 'updatedAt' —
+      // ModelCost-এ updated_at আছে, তাই নতুন বদল জেতে;
+      // পুরোনো ব্যাকআপে কী না থাকলে fromJson ডিফল্ট বসায়।
+      _EntitySync<ModelCost>(
+        key: 'modelCosts',
+        idOf: (j) => (j['id'] ?? '').toString(),
+        idKeys: const {'id'},
+        timeKey: 'updatedAt',
+        parse: ModelCost.fromJson,
+        toJson: (v) => v.toJson(),
+        save: (v) => db.saveModelCost(v),
       ),
       _EntitySync<Customer>(
         key: 'customers',
@@ -690,6 +706,7 @@ class SyncService {
     p.cashBookEntries = await db.loadCashBookEntries();
     p.bankAccounts = await db.loadBankAccounts();
     p.auditLog = await db.loadAuditLog();
+    p.modelCosts = await db.loadModelCosts();
     p.partnerSettings = {
       for (final s in await db.loadPartnerSettings()) s.partnerId: s,
     };
