@@ -1,31 +1,108 @@
 import 'package:flutter/foundation.dart';
+import 'package:intl/intl.dart';
 
+import 'dart:math';
 import '../backup/backup_service.dart';
 import '../database/app_database.dart';
 import '../dummy_data.dart';
 import '../models/incentive.dart';
 import '../models/installment_sale.dart';
+import '../models/stock.dart';
 
 /// অ্যাপের সব ডেটার একমাত্র উৎস। সবকিছু একটি SQLite ডাটাবেজে
-/// (`firoza_tracker.db`) সেভ থাকে — অ্যাপ বন্ধ করলেও ডেটা থাকে।
-/// প্রতিটি পরিবর্তন সঙ্গে সঙ্গে ডাটাবেজে লেখা হয়।
+/// (`firoza_tracker.db`, স্কিমা v2) সেভ থাকে — অ্যাপ বন্ধ করলেও
+/// ডেটা থাকে। প্রতিটি পরিবর্তন সঙ্গে সঙ্গে ডাটাবেজে লেখা হয়।
+///
+/// আচরণ-পরিবর্তন (v1.2.0+3 → 1.3.0):
+/// - ডাটাবেজ খোলা না গেলে (databaseAvailable == false) কোনো
+///   add/update/remove মেথড মেমরির তালিকাও বদলায় না — আগে
+///   মেমরিতে যোগ হয়ে ডাটাবেজে লেখা চুপচাপ ব্যর্থ হতো। এখন
+///   lastDatabaseError-এ 'ডাটাবেজ খোলা যায়নি — ডেটা সেভ হবে না'
+///   বসে, UI-তে ব্যানার দেখায়, এবং মেথডটি কিছু না করে ফেরে।
+/// - ডাটাবেজে লেখা ব্যর্থ হলে _persist আর চুপচাপ debugPrint
+///   করে না — lastDatabaseError বসিয়ে error আবার throw করে,
+///   যাতে কলার/UI দেখাতে পারে। তাই পরিবর্তনকারী মেথডগুলো
+///   এখন Future<void> — কলারকে await করে try/catch করতে হবে।
+/// - totalTargetQty/Amount ও totalAchievedQty/Amount এখন
+///   শুধু নির্বাচিত মাসের (selectedMonth) টার্গেট ধরে — আগে
+///   সব মাসের সারি যোগ হতো।
+/// - totalIncentiveEarned এখন নির্বাচিত মাসের হিসাব-করা
+///   (computed) অর্জিত ইনসেনটিভ — ক্লেইমের যোগফল নয়। পুরোনো
+///   ক্লেইম-যোগফলের হিসাব totalClaimedAmount-এ আছে।
 class TrackerProvider extends ChangeNotifier {
   TrackerProvider() {
     _init();
   }
 
-  static const String appVersion = '1.2.0';
+  static const String appVersion = '1.3.0';
+
+  /// মার্জ-সময়ের আইডি তৈরিকারক। foundation স্ট্রিমের
+  /// আইডি-সহায়ক ফাইলটি এই মার্জে আসেনি (ওই স্ট্রিমের
+  /// ফলাফল সরানো হয়েছে), তাই ইনলাইন পদ্ধতি ব্যবহার করা হলো।
+  static String _newId() =>
+      '${DateTime.now().microsecondsSinceEpoch}-${Random().nextInt(999999)}';
+
+  /// মাসের ফরম্যাট 'yyyy-MM', যেমন '2026-12'।
+  static String currentMonth() =>
+      DateFormat('yyyy-MM').format(DateTime.now());
+
+  /// 'yyyy-MM' মাসে [delta] মাস যোগ/বিয়োগ করে।
+  static String addMonths(String month, int delta) {
+    final parts = month.split('-');
+    final y = int.tryParse(parts.isNotEmpty ? parts[0] : '') ?? 0;
+    final m = int.tryParse(parts.length > 1 ? parts[1] : '') ?? 1;
+    final d = DateTime(y, m + delta, 1);
+    return '${d.year.toString().padLeft(4, '0')}-'
+        '${d.month.toString().padLeft(2, '0')}';
+  }
+
+  static const _bnMonths = <String>[
+    'জানুয়ারি', 'ফেব্রুয়ারি', 'মার্চ', 'এপ্রিল', 'মে', 'জুন',
+    'জুলাই', 'আগস্ট', 'সেপ্টেম্বর', 'অক্টোবর', 'নভেম্বর', 'ডিসেম্বর',
+  ];
+
+  static String _bnDigits(String s) {
+    const en = '0123456789';
+    const bn = '০১২৩৪৫৬৭৮৯';
+    var out = s;
+    for (var i = 0; i < 10; i++) {
+      out = out.replaceAll(en[i], bn[i]);
+    }
+    return out;
+  }
+
+  /// '2026-12' → 'ডিসেম্বর ২০২৬' (ভুল ফরম্যাট হলে যেমন আছে তেমন)।
+  static String monthLabel(String month) {
+    final parts = month.split('-');
+    if (parts.length != 2) return month;
+    final y = int.tryParse(parts[0]);
+    final m = int.tryParse(parts[1]);
+    if (y == null || m == null || m < 1 || m > 12) return month;
+    return '${_bnMonths[m - 1]} ${_bnDigits(y.toString())}';
+  }
 
   List<BrandTarget> targets = initialTargets();
   List<IncentiveRule> incentives = List.of(initialIncentives);
   List<Claim> claims = List.of(initialClaims);
   List<InstallmentSale> installmentSales =
       List.of(initialInstallmentSales);
+  List<StockItem> stockItems = [];
+  List<SaleRecord> salesRecords = [];
+  List<Customer> customers = [];
+
+  /// বর্তমানে দেখানো মাস ('yyyy-MM') — ড্যাশবোর্ড, টার্গেট ও
+  /// রিপোর্ট — সবাই এই একটাই মাস ব্যবহার করে।
+  String selectedMonth = currentMonth();
 
   bool isLoading = true;
 
   /// ডাটাবেজ খুলতে না পারলে (যেমন টেস্ট পরিবেশে) মেমরিতেই চলবে।
   bool databaseAvailable = false;
+
+  /// শেষ ডাটাবেজ ত্রুটির বার্তা (সফল হলে null)। UI ব্যানারে দেখায়।
+  String? lastDatabaseError;
+
+  bool get hasDatabaseError => lastDatabaseError != null;
 
   Future<void> _init() async {
     try {
@@ -42,10 +119,17 @@ class TrackerProvider extends ChangeNotifier {
       incentives = await db.loadIncentives();
       claims = await db.loadClaims();
       installmentSales = await db.loadSales();
+      stockItems = await db.loadStockItems();
+      salesRecords = await db.loadSaleRecords();
+      customers = await db.loadCustomers();
       databaseAvailable = true;
+      lastDatabaseError = null;
+      // চলতি মাসে কোনো ব্র্যান্ডের সারি না থাকলে খালি সারি বানানো।
+      _ensureTargetsForMonth(selectedMonth);
     } catch (e) {
       debugPrint('Database unavailable, running in-memory: $e');
       databaseAvailable = false;
+      lastDatabaseError = 'ডাটাবেজ খোলা যায়নি — ডেটা সেভ হবে না';
     }
     isLoading = false;
     notifyListeners();
@@ -53,21 +137,57 @@ class TrackerProvider extends ChangeNotifier {
 
   List<BrandTarget> _orderTargets(List<BrandTarget> list) {
     final order = initialTargets().map((e) => e.brandId).toList();
-    final sorted = [...list]..sort((a, b) =>
-          order.indexOf(a.brandId).compareTo(order.indexOf(b.brandId)));
-    // ডাটাবেজে কোনো ব্র্যান্ড বাদ থাকলে খালি কাঠামো যোগ হয়।
-    for (final t in initialTargets()) {
-      if (!sorted.any((e) => e.brandId == t.brandId)) sorted.add(t);
-    }
+    final sorted = [...list]..sort((a, b) {
+          final byBrand =
+              order.indexOf(a.brandId).compareTo(order.indexOf(b.brandId));
+          if (byBrand != 0) return byBrand;
+          return a.month.compareTo(b.month);
+        });
     return sorted;
   }
 
+  /// ডাটাবেজে লেখে; ব্যর্থ হলে lastDatabaseError বসিয়ে
+  /// error আবার throw করে (চুপচাপ গিলে ফেলা হয় না)।
   Future<void> _persist(Future<void> Function() action) async {
     if (!databaseAvailable) return;
     try {
       await action();
     } catch (e) {
-      debugPrint('Database write failed: $e');
+      lastDatabaseError = e.toString();
+      notifyListeners();
+      rethrow;
+    }
+  }
+
+  /// সেভের আগে ডাটাবেজ আছে কি না যাচাই। না থাকলে
+  /// lastDatabaseError বসিয়ে false ফেরত দেয়; কলার তখন
+  /// মেমরির তালিকাও বদলাবে না। (আবার খোলার চেষ্টা করে না।)
+  Future<bool> ensureDatabaseAvailable() async {
+    if (databaseAvailable) return true;
+    lastDatabaseError = 'ডাটাবেজ খোলা যায়নি — ডেটা সেভ হবে না';
+    notifyListeners();
+    return false;
+  }
+
+  /// [month]-এ কোনো ব্র্যান্ডের টার্গেট সারি না থাকলে খালি
+  /// সারি (টার্গেট ০, অর্জন ০) মেমরিতে যোগ করে ডাটাবেজে সেভ
+  /// করে। লেখা ব্যর্থ হলে _persist-ই lastDatabaseError বসায়;
+  /// এখানে সেই error ধরা হয় যাতে মাস বদলানো আটকে না যায়।
+  void _ensureTargetsForMonth(String month) {
+    final missing = <BrandTarget>[];
+    for (final t in initialTargets()) {
+      if (!targets.any(
+          (e) => e.brandId == t.brandId && e.month == month)) {
+        final row = BrandTarget(brandId: t.brandId, month: month);
+        targets.add(row);
+        missing.add(row);
+      }
+    }
+    if (missing.isEmpty) return;
+    targets = _orderTargets(targets);
+    for (final row in missing) {
+      _persist(() => AppDatabase.instance.saveTarget(row))
+          .then((_) {}, onError: (_) {});
     }
   }
 
@@ -75,57 +195,429 @@ class TrackerProvider extends ChangeNotifier {
   int get receiptCount =>
       installmentSales.fold(0, (s, e) => s + e.receipts.length);
   int get totalRecordCount =>
-      targets.length + incentives.length + claims.length +
-      installmentSales.length + receiptCount;
+      targets.length +
+      incentives.length +
+      claims.length +
+      installmentSales.length +
+      receiptCount +
+      stockItems.length +
+      salesRecords.length +
+      customers.length;
 
-  // ---- টার্গেট ও ইনসেনটিভ ----
+  // ---- মাসভিত্তিক টার্গেট ----
+  /// [month] মাসের সব ব্র্যান্ডের টার্গেট (ব্র্যান্ডের ক্রমে)।
+  List<BrandTarget> targetsForMonth(String month) {
+    final rows =
+        targets.where((e) => e.month == month).toList();
+    return _orderTargets(rows);
+  }
+
+  List<BrandTarget> get targetsForSelectedMonth =>
+      targetsForMonth(selectedMonth);
+
+  /// [month] মাসে [brandId]-র টার্গেট সারি (না থাকলে null)।
+  BrandTarget? targetFor(String brandId, String month) {
+    for (final t in targets) {
+      if (t.brandId == brandId && t.month == month) return t;
+    }
+    return null;
+  }
+
+  /// ডাটাবেজে থাকা মাসগুলো (নতুন → পুরোনো); নির্বাচিত মাস
+  /// না থাকলে সেটিও যোগ হয় — মাসের ড্রপডাউনের জন্য।
+  List<String> get availableMonths {
+    final months = targets
+        .map((e) => e.month)
+        .where((m) => m.isNotEmpty)
+        .toSet()
+        .toList()
+      ..sort();
+    if (!months.contains(selectedMonth)) months.add(selectedMonth);
+    months.sort();
+    return months.reversed.toList();
+  }
+
+  /// দেখানো মাস বদলায়; ওই মাসে কোনো ব্র্যান্ডের সারি না
+  /// থাকলে খালি সারি বানিয়ে সেভ করে।
+  void selectMonth(String month) {
+    if (month.isEmpty) return;
+    selectedMonth = month;
+    _ensureTargetsForMonth(month);
+    notifyListeners();
+  }
+
+  // ---- টার্গেট ও ইনসেনটিভ (নির্বাচিত মাসের হিসাব) ----
   double get totalTargetAmount =>
-      targets.fold(0, (s, t) => s + t.targetAmount);
+      targetsForSelectedMonth.fold(0, (s, t) => s + t.targetAmount);
   double get totalAchievedAmount =>
-      targets.fold(0, (s, t) => s + t.achievedAmount);
-  int get totalTargetQty => targets.fold(0, (s, t) => s + t.targetQty);
+      targetsForSelectedMonth.fold(0, (s, t) => s + t.achievedAmount);
+  int get totalTargetQty =>
+      targetsForSelectedMonth.fold(0, (s, t) => s + t.targetQty);
   int get totalAchievedQty =>
-      targets.fold(0, (s, t) => s + t.achievedQty);
-  double get totalIncentiveEarned => claims
+      targetsForSelectedMonth.fold(0, (s, t) => s + t.achievedQty);
+
+  /// হিসাব-করা অর্জিত ইনসেনটিভ (নির্বাচিত মাস) — নিয়মের
+  /// প্রতি-পিস হার × ওই ব্র্যান্ডের ওই মাসের অর্জিত পরিমাণ।
+  /// এটি ক্লেইমের যোগফল নয়।
+  double get totalIncentiveEarned =>
+      earnedIncentiveForMonth(selectedMonth);
+
+  /// পুরোনো হিসাব: অনুমোদিত/পরিশোধিত ক্লেইমের যোগফল।
+  double get totalClaimedAmount => claims
       .where((c) => c.status != ClaimStatus.pending)
       .fold(0, (s, c) => s + c.amount);
+
   int get pendingClaims =>
       claims.where((c) => c.status == ClaimStatus.pending).length;
 
-  void updateTarget(String brandId, BrandTarget t) {
-    final i = targets.indexWhere((e) => e.brandId == brandId);
-    if (i >= 0) {
-      targets[i] = t;
-      notifyListeners();
-      _persist(() => AppDatabase.instance.saveTarget(t));
-    }
+  /// একটি নিয়মে [month] মাসে অর্জিত ইনসেনটিভ।
+  double earnedForRule(IncentiveRule rule, String month) {
+    final t = targetFor(rule.brandId, month);
+    if (t == null) return 0;
+    return rule.earnedForQty(t.achievedQty);
   }
 
-  void addIncentive(IncentiveRule r) {
+  /// [month] মাসে সব নিয়ম মিলিয়ে অর্জিত ইনসেনটিভ।
+  double earnedIncentiveForMonth(String month) =>
+      incentives.fold(0, (s, r) => s + earnedForRule(r, month));
+
+  /// [month] মাসে ব্র্যান্ড অনুযায়ী অর্জিত ইনসেনটিভ।
+  Map<String, double> earnedByBrand(String month) {
+    final out = <String, double>{};
+    for (final r in incentives) {
+      out[r.brandId] = (out[r.brandId] ?? 0) + earnedForRule(r, month);
+    }
+    return out;
+  }
+
+  /// একটি নিয়মের [month] মাসের অর্জন থেকে ক্লেইম বানায়
+  /// (সেভ করে না — ক্লেইম স্ট্রিম addClaim দিয়ে সেভ করবে)।
+  Claim createClaimFromRule(IncentiveRule rule, String month) {
+    final id = _newId();
+    return Claim(
+      id: id,
+      brandId: rule.brandId,
+      title: rule.title,
+      amount: earnedForRule(rule, month),
+      status: ClaimStatus.pending,
+      date: DateTime.now(),
+      referenceNo: AppDatabase.referenceNoForId(id),
+    );
+  }
+
+  /// [month] মাসের অর্জন বিক্রির রেকর্ড থেকে আবার হিসাব করে:
+  /// achievedQty = ওই ব্র্যান্ড+মাসের বিক্রির সংখ্যা,
+  /// achievedAmount = মোট দামের যোগফল। সারি না থাকলে বানায়।
+  /// (শুধু SaleRecord ধরা হয় — কিস্তি-বিক্রি আলাদা তালিকা।)
+  Future<void> recalcAchievedForMonth(String month) async {
+    var changed = false;
+    for (final brand in initialTargets().map((e) => e.brandId)) {
+      final sales = salesRecords
+          .where((s) => s.brandId == brand && s.month == month)
+          .toList();
+      final qty = sales.length;
+      final amount = sales.fold(0.0, (s, e) => s + e.totalPrice);
+      final existing = targetFor(brand, month);
+      if (existing != null &&
+          (existing.achievedQty != qty ||
+              existing.achievedAmount != amount)) {
+        final updated = existing.copyWith(
+            achievedQty: qty, achievedAmount: amount);
+        final i = targets.indexOf(existing);
+        if (i >= 0) targets[i] = updated;
+        changed = true;
+        await _persist(
+            () => AppDatabase.instance.saveTarget(updated));
+      } else if (existing == null && (qty > 0 || amount > 0)) {
+        final row = BrandTarget(
+            brandId: brand,
+            month: month,
+            achievedQty: qty,
+            achievedAmount: amount);
+        targets.add(row);
+        targets = _orderTargets(targets);
+        changed = true;
+        await _persist(() => AppDatabase.instance.saveTarget(row));
+      }
+    }
+    if (changed) notifyListeners();
+  }
+
+  /// পুরোনো সিগনেচার: t.month-ই মাসের চাবি; খালি থাকলে
+  /// নির্বাচিত মাস ধরা হয়। (brandId, month) জোড়া মিলিয়ে
+  /// আপডেট হয়; সারি না থাকলে নতুন সারি যোগ হয়।
+  Future<void> updateTarget(String brandId, BrandTarget t) async {
+    if (!await ensureDatabaseAvailable()) return;
+    final month = t.month.isEmpty ? selectedMonth : t.month;
+    final row = t.copyWith(month: month);
+    final i = targets.indexWhere(
+        (e) => e.brandId == brandId && e.month == month);
+    if (i >= 0) {
+      targets[i] = row;
+    } else {
+      targets.add(row);
+      targets = _orderTargets(targets);
+    }
+    notifyListeners();
+    await _persist(() => AppDatabase.instance.saveTarget(row));
+  }
+
+  Future<void> addIncentive(IncentiveRule r) async {
+    if (!await ensureDatabaseAvailable()) return;
     incentives.add(r);
     notifyListeners();
-    _persist(() => AppDatabase.instance.saveIncentive(r));
+    await _persist(() => AppDatabase.instance.saveIncentive(r));
   }
 
-  void removeIncentive(String id) {
+  Future<void> removeIncentive(String id) async {
+    if (!await ensureDatabaseAvailable()) return;
     incentives.removeWhere((e) => e.id == id);
     notifyListeners();
-    _persist(() => AppDatabase.instance.deleteIncentive(id));
+    await _persist(() => AppDatabase.instance.deleteIncentive(id));
   }
 
-  void addClaim(Claim c) {
-    claims.add(c);
+  Future<void> addClaim(Claim c) async {
+    if (!await ensureDatabaseAvailable()) return;
+    final claim = c.referenceNo.isEmpty
+        ? c.copyWith(referenceNo: AppDatabase.referenceNoForId(c.id))
+        : c;
+    claims.add(claim);
     notifyListeners();
-    _persist(() => AppDatabase.instance.saveClaim(c));
+    await _persist(() => AppDatabase.instance.saveClaim(claim));
   }
 
-  void setClaimStatus(String id, ClaimStatus s) {
+  Future<void> setClaimStatus(String id, ClaimStatus s) async {
+    if (!await ensureDatabaseAvailable()) return;
     final i = claims.indexWhere((e) => e.id == id);
     if (i >= 0) {
       claims[i] = claims[i].copyWith(status: s);
       notifyListeners();
-      _persist(() => AppDatabase.instance.saveClaim(claims[i]));
+      await _persist(() => AppDatabase.instance.saveClaim(claims[i]));
     }
+  }
+
+
+  Future<void> deleteClaim(String id) async {
+    if (!await ensureDatabaseAvailable()) return;
+    claims.removeWhere((e) => e.id == id);
+    notifyListeners();
+    await _persist(() => AppDatabase.instance.deleteClaim(id));
+  }
+
+  /// EMI বিক্রি এডিট করা (মার্জ-সময়ে যোগ): একই id থাকলে
+  /// বদলে দেয়, না থাকলে নতুন হিসেবে যোগ করে; যুক্ত
+  /// SaleRecord থাকলে তার মোট দাম/পরিশোধ/মডেল/IMEI-ও বদলায়।
+  Future<void> updateInstallmentSale(InstallmentSale sale) async {
+    if (!await ensureDatabaseAvailable()) return;
+    final i = installmentSales.indexWhere((e) => e.id == sale.id);
+    if (i >= 0) {
+      installmentSales[i] = sale;
+    } else {
+      installmentSales.insert(0, sale);
+    }
+    final si =
+        salesRecords.indexWhere((e) => e.installmentSaleId == sale.id);
+    SaleRecord? updatedRecord;
+    if (si >= 0) {
+      updatedRecord = salesRecords[si].copyWith(
+        totalPrice: sale.totalPrice,
+        amountPaid: sale.downPayment,
+        model: sale.model,
+        imei: sale.imei,
+      );
+      salesRecords[si] = updatedRecord;
+    }
+    notifyListeners();
+    await _persist(() async {
+      await AppDatabase.instance.saveSale(sale);
+      if (updatedRecord != null) {
+        await AppDatabase.instance.saveSaleRecord(updatedRecord);
+      }
+    });
+    if (updatedRecord != null) {
+      await recalcAchievedForMonth(updatedRecord.month);
+    }
+  }
+
+  /// স্টক আইটেম বদলানো (replace semantics): স্টক স্ক্রিনের
+  /// ফেরত-চিহ্নিতকরণে ব্যবহার হয়।
+  Future<void> updateStockItem(StockItem item) async {
+    if (!await ensureDatabaseAvailable()) return;
+    final i = stockItems.indexWhere((e) => e.id == item.id);
+    if (i >= 0) {
+      stockItems[i] = item;
+    } else {
+      stockItems.add(item);
+    }
+    notifyListeners();
+    await _persist(() => AppDatabase.instance.saveStockItem(item));
+  }
+
+  // ---- স্টক ----
+  List<StockItem> stockForBrand(String brandId) =>
+      stockItems.where((e) => e.brandId == brandId).toList();
+
+  List<StockItem> get inStockItems =>
+      stockItems.where((e) => e.status == StockStatus.inStock).toList();
+
+  Future<void> addStockItem(StockItem item) async {
+    if (!await ensureDatabaseAvailable()) return;
+    if (item.imei.isNotEmpty &&
+        stockItems.any((e) => e.imei == item.imei)) {
+      lastDatabaseError = 'এই IMEI ইতিমধ্যে স্টকে আছে';
+      notifyListeners();
+      return;
+    }
+    stockItems.add(item);
+    notifyListeners();
+    await _persist(() => AppDatabase.instance.saveStockItem(item));
+  }
+
+  /// শুধু স্টকে থাকা (in_stock) আইটেমই মোছা যায় — বিক্রি
+  /// হয়ে যাওয়া আইটেম মোছা যাবে না।
+  Future<void> removeStockItem(String id) async {
+    if (!await ensureDatabaseAvailable()) return;
+    final i = stockItems.indexWhere((e) => e.id == id);
+    if (i < 0) return;
+    if (stockItems[i].status != StockStatus.inStock) {
+      lastDatabaseError = 'বিক্রি হয়ে যাওয়া স্টক মুছে ফেলা যাবে না';
+      notifyListeners();
+      return;
+    }
+    stockItems.removeAt(i);
+    notifyListeners();
+    await _persist(() => AppDatabase.instance.deleteStockItem(id));
+  }
+
+  // ---- বিক্রির রেকর্ড ----
+  List<SaleRecord> salesForMonth(String month) =>
+      salesRecords.where((e) => e.month == month).toList();
+
+  List<SaleRecord> salesRecordsForBrand(String brandId) =>
+      salesRecords.where((e) => e.brandId == brandId).toList();
+
+  /// বিক্রি যোগ করে: যুক্ত স্টক আইটেম থাকলে সেটিকে sold
+  /// করে saleId বসায়, ফোন দিয়ে কাস্টমার আপসার্ট করে,
+  /// তারপর ওই মাসের অর্জন আবার হিসাব করে।
+  Future<void> addSaleRecord(SaleRecord record) async {
+    if (!await ensureDatabaseAvailable()) return;
+    StockItem? soldItem;
+    if (record.stockItemId.isNotEmpty) {
+      final si =
+          stockItems.indexWhere((e) => e.id == record.stockItemId);
+      if (si >= 0 && stockItems[si].status == StockStatus.inStock) {
+        soldItem = stockItems[si]
+            .copyWith(status: StockStatus.sold, saleId: record.id);
+        stockItems[si] = soldItem;
+      }
+    }
+    Customer? upserted;
+    if (record.customerPhone.isNotEmpty) {
+      upserted = _upsertCustomerInMemory(
+          record.customerName, record.customerPhone);
+    }
+    salesRecords.insert(0, record);
+    notifyListeners();
+    await _persist(() async {
+      final db = AppDatabase.instance;
+      await db.saveSaleRecord(record);
+      if (soldItem != null) await db.saveStockItem(soldItem);
+      if (upserted != null) await db.saveCustomer(upserted);
+    });
+    await recalcAchievedForMonth(record.month);
+  }
+
+  /// বিক্রি মোছে: এই বিক্রির মাধ্যমে sold হওয়া স্টক
+  /// আইটেম থাকলে সেটিকে আবার in_stock করে, তারপর ওই
+  /// মাসের অর্জন আবার হিসাব করে।
+  Future<void> removeSaleRecord(String id) async {
+    if (!await ensureDatabaseAvailable()) return;
+    final i = salesRecords.indexWhere((e) => e.id == id);
+    if (i < 0) return;
+    final removed = salesRecords[i];
+    StockItem? restored;
+    if (removed.stockItemId.isNotEmpty) {
+      final si =
+          stockItems.indexWhere((e) => e.id == removed.stockItemId);
+      if (si >= 0 &&
+          stockItems[si].status == StockStatus.sold &&
+          stockItems[si].saleId == id) {
+        restored = stockItems[si]
+            .copyWith(status: StockStatus.inStock, saleId: '');
+        stockItems[si] = restored;
+      }
+    }
+    salesRecords.removeAt(i);
+    notifyListeners();
+    await _persist(() async {
+      final db = AppDatabase.instance;
+      await db.deleteSaleRecord(id);
+      if (restored != null) await db.saveStockItem(restored);
+    });
+    await recalcAchievedForMonth(removed.month);
+  }
+
+  // ---- কাস্টমার ----
+  Customer? customerByPhone(String phone) {
+    for (final c in customers) {
+      if (c.phone == phone) return c;
+    }
+    return null;
+  }
+
+  /// ফোন দিয়ে কাস্টমার খোঁজে; না থাকলে নতুন বানায়, থাকলে
+  /// নাম (ও NID, দেওয়া থাকলে) আপডেট করে। মেমরির কাজটুকু
+  /// করে, সেভ করে না — কলার persist করে।
+  Customer _upsertCustomerInMemory(String name, String phone,
+      {String nid = ''}) {
+    final i = customers.indexWhere((e) => e.phone == phone);
+    if (i >= 0) {
+      final updated = customers[i].copyWith(
+        name: name.isNotEmpty ? name : customers[i].name,
+        nid: nid.isNotEmpty ? nid : customers[i].nid,
+      );
+      customers[i] = updated;
+      return updated;
+    }
+    final created = Customer(
+      id: _newId(),
+      name: name,
+      phone: phone,
+      nid: nid,
+      createdAt: DateTime.now(),
+    );
+    customers.add(created);
+    return created;
+  }
+
+  Future<void> addCustomer(Customer c) async {
+    if (!await ensureDatabaseAvailable()) return;
+    // ফোনে আগে থেকে থাকলে নাম/NID আপডেট হয় (আগের id থাকে);
+    // না থাকলে দেওয়া Customer-টিই (তার id-সহ) যোগ হয়।
+    final existing = customerByPhone(c.phone);
+    final saved =
+        existing == null ? c : existing.copyWith(name: c.name, nid: c.nid);
+    if (existing == null) {
+      customers.add(saved);
+    } else {
+      final i = customers.indexOf(existing);
+      if (i >= 0) customers[i] = saved;
+    }
+    notifyListeners();
+    await _persist(() => AppDatabase.instance.saveCustomer(saved));
+  }
+
+  /// ফোন দিয়ে কাস্টমার আপসার্ট করে; তৈরি/আপডেট হওয়া
+  /// কাস্টমার ফেরত দেয় (ডাটাবেজ না থাকলে null)।
+  Future<Customer?> upsertCustomerByPhone(String name, String phone,
+      {String nid = ''}) async {
+    if (phone.isEmpty) return null;
+    if (!await ensureDatabaseAvailable()) return null;
+    final upserted =
+        _upsertCustomerInMemory(name, phone, nid: nid);
+    notifyListeners();
+    await _persist(() => AppDatabase.instance.saveCustomer(upserted));
+    return upserted;
   }
 
   // ---- কিস্তিতে বিক্রি ও পার্টনার সেটেলমেন্ট ----
@@ -185,30 +677,36 @@ class TrackerProvider extends ChangeNotifier {
   double outstandingForBrand(String brandId) => salesForBrand(brandId)
       .fold(0, (s, e) => s + e.partnerOutstanding);
 
-  void addInstallmentSale(InstallmentSale sale) {
+  Future<void> addInstallmentSale(InstallmentSale sale) async {
+    if (!await ensureDatabaseAvailable()) return;
     installmentSales.insert(0, sale);
     notifyListeners();
-    _persist(() => AppDatabase.instance.saveSale(sale));
+    await _persist(() => AppDatabase.instance.saveSale(sale));
   }
 
-  void removeInstallmentSale(String id) {
+  Future<void> removeInstallmentSale(String id) async {
+    if (!await ensureDatabaseAvailable()) return;
     installmentSales.removeWhere((e) => e.id == id);
     notifyListeners();
-    _persist(() => AppDatabase.instance.deleteSale(id));
+    await _persist(() => AppDatabase.instance.deleteSale(id));
   }
 
   /// পার্টনারের টাকা ব্যাংকে এলে এই রিসিট যোগ হয়।
-  void recordSettlementReceipt(String saleId, SettlementReceipt receipt) {
+  Future<void> recordSettlementReceipt(
+      String saleId, SettlementReceipt receipt) async {
+    if (!await ensureDatabaseAvailable()) return;
     final i = installmentSales.indexWhere((e) => e.id == saleId);
     if (i < 0) return;
     final sale = installmentSales[i];
     installmentSales[i] =
         sale.copyWith(receipts: [...sale.receipts, receipt]);
     notifyListeners();
-    _persist(() => AppDatabase.instance.saveSale(installmentSales[i]));
+    await _persist(() => AppDatabase.instance.saveSale(installmentSales[i]));
   }
 
-  void removeSettlementReceipt(String saleId, String receiptId) {
+  Future<void> removeSettlementReceipt(
+      String saleId, String receiptId) async {
+    if (!await ensureDatabaseAvailable()) return;
     final i = installmentSales.indexWhere((e) => e.id == saleId);
     if (i < 0) return;
     final sale = installmentSales[i];
@@ -216,7 +714,7 @@ class TrackerProvider extends ChangeNotifier {
         receipts:
             sale.receipts.where((r) => r.id != receiptId).toList());
     notifyListeners();
-    _persist(() => AppDatabase.instance.saveSale(installmentSales[i]));
+    await _persist(() => AppDatabase.instance.saveSale(installmentSales[i]));
   }
 
   // ---- ব্যাকআপ / রিস্টোর ----
@@ -228,10 +726,15 @@ class TrackerProvider extends ChangeNotifier {
         'claims': claims.map((e) => e.toJson()).toList(),
         'installmentSales':
             installmentSales.map((e) => e.toJson()).toList(),
+        'stockItems': stockItems.map((e) => e.toJson()).toList(),
+        'sales': salesRecords.map((e) => e.toJson()).toList(),
+        'customers': customers.map((e) => e.toJson()).toList(),
       };
 
   /// যাচাই করা ব্যাকআপ JSON থেকে সব ডেটা রিস্টোর করে —
   /// আগের ডেটা পুরোপুরি বদলে যায়, ডাটাবেজেও সেভ হয়।
+  /// v1 ব্যাকআপে stockItems/sales/customers থাকে না — তখন
+  /// খালি তালিকা ধরা হয়।
   Future<void> restoreFromBackup(Map<String, dynamic> backupJson) async {
     final error = BackupService.validateBackup(backupJson);
     if (error != null) throw FormatException(error);
@@ -246,11 +749,17 @@ class TrackerProvider extends ChangeNotifier {
     final newClaims = parse('claims', Claim.fromJson);
     final newSales =
         parse('installmentSales', InstallmentSale.fromJson);
+    final newStockItems = parse('stockItems', StockItem.fromJson);
+    final newSaleRecords = parse('sales', SaleRecord.fromJson);
+    final newCustomers = parse('customers', Customer.fromJson);
 
     targets = newTargets;
     incentives = newIncentives;
     claims = newClaims;
     installmentSales = newSales;
+    stockItems = newStockItems;
+    salesRecords = newSaleRecords;
+    customers = newCustomers;
     notifyListeners();
 
     if (databaseAvailable) {
@@ -259,8 +768,23 @@ class TrackerProvider extends ChangeNotifier {
         incentives: newIncentives,
         claims: newClaims,
         sales: newSales,
+        stockItems: newStockItems,
+        salesRecords: newSaleRecords,
+        customers: newCustomers,
       );
+      // ডাটাবেজে আসলে যা বসলো, মেমরিতে ঠিক তাই পড়া।
+      targets = _orderTargets(await AppDatabase.instance.loadTargets());
+      incentives = await AppDatabase.instance.loadIncentives();
+      claims = await AppDatabase.instance.loadClaims();
+      installmentSales = await AppDatabase.instance.loadSales();
+      stockItems = await AppDatabase.instance.loadStockItems();
+      salesRecords = await AppDatabase.instance.loadSaleRecords();
+      customers = await AppDatabase.instance.loadCustomers();
+      lastDatabaseError = null;
     }
+    // রিস্টোর করা ডেটায় নির্বাচিত মাসের সারি না থাকলে বানানো।
+    _ensureTargetsForMonth(selectedMonth);
+    notifyListeners();
   }
 
   /// Excel-এ খোলার মতো CSV — সব কিস্তি-বিক্রি ও সেটেলমেন্টের অবস্থা।

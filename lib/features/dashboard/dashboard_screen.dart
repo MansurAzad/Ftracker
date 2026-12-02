@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import '../../data/models/incentive.dart';
 import '../../data/providers/tracker_provider.dart';
 import '../../core/utils/formatters.dart';
 import '../../core/constants/brands.dart';
@@ -15,6 +16,8 @@ class DashboardScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = context.watch<TrackerProvider>();
+    final month = p.selectedMonth;
+    final months = p.availableMonths;
     return Scaffold(
       appBar: AppBar(
         actions: [
@@ -40,6 +43,77 @@ class DashboardScreen extends StatelessWidget {
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
+          // ---- ডাটাবেজ ত্রুটির ব্যানার ----
+          if (!p.databaseAvailable || p.lastDatabaseError != null)
+            Card(
+              color: const Color(0xFFFDECEA),
+              child: ListTile(
+                leading: const Icon(Icons.error_outline,
+                    color: AppColors.danger),
+                title: const Text('ডাটাবেজ খোলা যায়নি',
+                    style: TextStyle(fontWeight: FontWeight.w800)),
+                subtitle: Text(
+                  p.lastDatabaseError ??
+                      'ডাটাবেজ খোলা যায়নি — ডেটা সেভ হবে না',
+                ),
+              ),
+            ),
+          if (!p.databaseAvailable || p.lastDatabaseError != null)
+            const SizedBox(height: 12),
+          // ---- মাস নির্বাচন ----
+          Card(
+            child: Padding(
+              padding:
+                  const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              child: Row(
+                children: [
+                  IconButton(
+                    tooltip: 'আগের মাস',
+                    icon: const Icon(Icons.chevron_left),
+                    onPressed: () => p.selectMonth(
+                        TrackerProvider.addMonths(month, -1)),
+                  ),
+                  Expanded(
+                    child: DropdownButtonHideUnderline(
+                      child: DropdownButton<String>(
+                        value: months.contains(month) ? month : null,
+                        hint: Text(TrackerProvider.monthLabel(month)),
+                        isExpanded: true,
+                        items: months
+                            .map((m) => DropdownMenuItem(
+                                  value: m,
+                                  child: Text(
+                                    TrackerProvider.monthLabel(m),
+                                    style: TextStyle(
+                                      fontWeight: m == month
+                                          ? FontWeight.w800
+                                          : FontWeight.w400,
+                                    ),
+                                  ),
+                                ))
+                            .toList(),
+                        onChanged: (m) {
+                          if (m != null) p.selectMonth(m);
+                        },
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'পরের মাস',
+                    icon: const Icon(Icons.chevron_right),
+                    onPressed: () => p.selectMonth(
+                        TrackerProvider.addMonths(month, 1)),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+          Text(
+            '${TrackerProvider.monthLabel(month)}-এর হিসাব',
+            style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
+          ),
+          const SizedBox(height: 10),
           GridView.count(
             crossAxisCount: 2,
             shrinkWrap: true,
@@ -59,7 +133,9 @@ class DashboardScreen extends StatelessWidget {
                   icon: Icons.check_circle_outline,
                   color: AppColors.success),
               StatCard(
-                  title: 'মোট ইনসেনটিভ (অনুমোদিত+)',
+                  // হিসাব-করা অর্জিত ইনসেনটিভ (নিয়ম × অর্জন) —
+                  // ক্লেইমের যোগফল নয়।
+                  title: 'অর্জিত ইনসেনটিভ (হিসাব করা)',
                   value: Fmt.taka(p.totalIncentiveEarned),
                   icon: Icons.payments_outlined,
                   color: AppColors.warning),
@@ -133,11 +209,13 @@ class DashboardScreen extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 20),
-          const Text('ব্র্যান্ড অনুযায়ী অগ্রগতি',
-              style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800)),
+          Text('ব্র্যান্ড অনুযায়ী অগ্রগতি — ${TrackerProvider.monthLabel(month)}',
+              style:
+                  const TextStyle(fontSize: 17, fontWeight: FontWeight.w800)),
           const SizedBox(height: 8),
           ...kBrands.map((b) {
-            final t = p.targets.firstWhere((e) => e.brandId == b.id);
+            final t = p.targetFor(b.id, month) ??
+                BrandTarget(brandId: b.id, month: month);
             return BrandCard(
               brand: b,
               target: t,

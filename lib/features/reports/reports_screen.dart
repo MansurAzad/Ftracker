@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import '../../core/theme/app_theme.dart';
 import 'package:provider/provider.dart';
 import 'package:fl_chart/fl_chart.dart';
+import '../../data/models/incentive.dart';
 import '../../data/providers/tracker_provider.dart';
 import '../../core/constants/brands.dart';
 import '../../core/constants/finance_partners.dart';
@@ -13,9 +14,26 @@ class ReportsScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = context.watch<TrackerProvider>();
-    final maxY = p.targets
-        .map((e) => e.targetQty.toDouble())
-        .fold<double>(0, (a, b) => a > b ? a : b);
+    final month = p.selectedMonth;
+    final months = p.availableMonths;
+    // নির্বাচিত মাসের টার্গেট — ব্র্যান্ডের ক্রমে, নিরাপদ লুকআপ
+    // (পুরোনো p.targets[i] ইনডেক্স-নির্ভর ছিল)।
+    final monthTargets = kBrands
+        .map((b) =>
+            p.targetFor(b.id, month) ?? BrandTarget(brandId: b.id, month: month))
+        .toList();
+    // অর্জন টার্গেটের বেশি হলেও বার কাটা যাবে না: সর্বোচ্চ
+    // মানের ওপর ভিত্তি করে maxY, কমপক্ষে ১।
+    double chartMax(Iterable<double> values) {
+      var m = values.fold<double>(0, (a, b) => a > b ? a : b);
+      if (m < 1) m = 1;
+      return m * 1.2;
+    }
+
+    final maxQty = chartMax(monthTargets
+        .expand((t) => [t.targetQty.toDouble(), t.achievedQty.toDouble()]));
+    final maxAmount = chartMax(monthTargets
+        .expand((t) => [t.targetAmount, t.achievedAmount]));
 
     // পার্টনার অনুযায়ী কিস্তির হিসাব (শুধু যাদের বিক্রি আছে)।
     final partnerIds = p.installmentSales
@@ -28,16 +46,83 @@ class ReportsScreen extends StatelessWidget {
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          const Text('ব্র্যান্ড অনুযায়ী টার্গেট বনাম অর্জন (পিস)',
-              style: TextStyle(fontWeight: FontWeight.w800)),
+          if (!p.databaseAvailable || p.lastDatabaseError != null)
+            Card(
+              color: const Color(0xFFFDECEA),
+              child: ListTile(
+                leading: const Icon(Icons.error_outline,
+                    color: AppColors.danger),
+                title: const Text('ডাটাবেজ খোলা যায়নি',
+                    style: TextStyle(fontWeight: FontWeight.w800)),
+                subtitle: Text(
+                  p.lastDatabaseError ??
+                      'ডাটাবেজ খোলা যায়নি — ডেটা সেভ হবে না',
+                ),
+              ),
+            ),
+          if (!p.databaseAvailable || p.lastDatabaseError != null)
+            const SizedBox(height: 12),
+          // ---- মাস নির্বাচন ----
+          Card(
+            child: Padding(
+              padding:
+                  const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              child: Row(
+                children: [
+                  IconButton(
+                    tooltip: 'আগের মাস',
+                    icon: const Icon(Icons.chevron_left),
+                    onPressed: () => p.selectMonth(
+                        TrackerProvider.addMonths(month, -1)),
+                  ),
+                  Expanded(
+                    child: DropdownButtonHideUnderline(
+                      child: DropdownButton<String>(
+                        value: months.contains(month) ? month : null,
+                        hint: Text(TrackerProvider.monthLabel(month)),
+                        isExpanded: true,
+                        items: months
+                            .map((m) => DropdownMenuItem(
+                                  value: m,
+                                  child: Text(
+                                    TrackerProvider.monthLabel(m),
+                                    style: TextStyle(
+                                      fontWeight: m == month
+                                          ? FontWeight.w800
+                                          : FontWeight.w400,
+                                    ),
+                                  ),
+                                ))
+                            .toList(),
+                        onChanged: (m) {
+                          if (m != null) p.selectMonth(m);
+                        },
+                      ),
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'পরের মাস',
+                    icon: const Icon(Icons.chevron_right),
+                    onPressed: () => p.selectMonth(
+                        TrackerProvider.addMonths(month, 1)),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 16),
+          Text(
+              'ব্র্যান্ড অনুযায়ী টার্গেট বনাম অর্জন (পিস) — '
+              '${TrackerProvider.monthLabel(month)}',
+              style: const TextStyle(fontWeight: FontWeight.w800)),
           const SizedBox(height: 16),
           SizedBox(
             height: 260,
             child: BarChart(
               BarChartData(
-                maxY: maxY == 0 ? 10 : maxY * 1.2,
+                maxY: maxQty,
                 barGroups: List.generate(kBrands.length, (i) {
-                  final t = p.targets[i];
+                  final t = monthTargets[i];
                   return BarChartGroupData(x: i, barRods: [
                     BarChartRodData(
                         toY: t.targetQty.toDouble(),
@@ -76,6 +161,56 @@ class ReportsScreen extends StatelessWidget {
           const Text('ধূসর = টার্গেট, রঙিন = অর্জন',
               style: TextStyle(color: AppColors.textSecondary)),
           const SizedBox(height: 28),
+          Text(
+              'ব্র্যান্ড অনুযায়ী টার্গেট বনাম অর্জন (টাকা) — '
+              '${TrackerProvider.monthLabel(month)}',
+              style: const TextStyle(fontWeight: FontWeight.w800)),
+          const SizedBox(height: 16),
+          SizedBox(
+            height: 260,
+            child: BarChart(
+              BarChartData(
+                maxY: maxAmount,
+                barGroups: List.generate(kBrands.length, (i) {
+                  final t = monthTargets[i];
+                  return BarChartGroupData(x: i, barRods: [
+                    BarChartRodData(
+                        toY: t.targetAmount,
+                        color: AppColors.border,
+                        width: 10),
+                    BarChartRodData(
+                        toY: t.achievedAmount,
+                        color: kBrands[i].color,
+                        width: 10),
+                  ]);
+                }),
+                titlesData: FlTitlesData(
+                  bottomTitles: AxisTitles(
+                    sideTitles: SideTitles(
+                      showTitles: true,
+                      getTitlesWidget: (v, _) => Padding(
+                        padding: const EdgeInsets.only(top: 6),
+                        child: Text(kBrands[v.toInt()].name,
+                            style: const TextStyle(fontSize: 9)),
+                      ),
+                    ),
+                  ),
+                  leftTitles: const AxisTitles(
+                      sideTitles: SideTitles(showTitles: false)),
+                  topTitles: const AxisTitles(
+                      sideTitles: SideTitles(showTitles: false)),
+                  rightTitles: const AxisTitles(
+                      sideTitles: SideTitles(showTitles: false)),
+                ),
+                gridData: const FlGridData(show: false),
+                borderData: FlBorderData(show: false),
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+          const Text('ধূসর = টার্গেট টাকা, রঙিন = অর্জিত টাকা',
+              style: TextStyle(color: AppColors.textSecondary)),
+          const SizedBox(height: 28),
           const Text('কিস্তি বিক্রি — পার্টনার সেটেলমেন্ট রিপোর্ট',
               style: TextStyle(fontWeight: FontWeight.w800)),
           const SizedBox(height: 10),
@@ -105,9 +240,11 @@ class ReportsScreen extends StatelessWidget {
             ...partnerIds.map((id) {
               final sales =
                   p.installmentSales.where((e) => e.partnerId == id);
-              final name = id == 'other' &&
-                      sales.first.customPartnerName.isNotEmpty
-                  ? sales.first.customPartnerName
+              final first = sales.isEmpty ? null : sales.first;
+              final name = first != null &&
+                      id == 'other' &&
+                      first.customPartnerName.isNotEmpty
+                  ? first.customPartnerName
                   : partnerById(id).name;
               return Card(
                 child: Padding(

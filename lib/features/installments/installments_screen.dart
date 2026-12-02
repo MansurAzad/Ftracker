@@ -6,8 +6,10 @@ import '../../data/models/installment_sale.dart';
 import '../../core/constants/finance_partners.dart';
 import '../../data/providers/tracker_provider.dart';
 import '../../core/utils/formatters.dart';
+import '../../core/utils/search.dart';
 import '../../widgets/empty_state.dart';
 import '../../widgets/installment_card.dart';
+import '../../widgets/search_field.dart';
 import '../../data/backup/backup_service.dart';
 import '../../widgets/stat_card.dart';
 import 'add_installment_sale_screen.dart';
@@ -28,6 +30,7 @@ class InstallmentsScreen extends StatefulWidget {
 class _S extends State<InstallmentsScreen> {
   // all / pending / overdue / received
   String filter = 'all';
+  String _query = '';
 
   bool _match(InstallmentSale s) {
     switch (filter) {
@@ -82,7 +85,11 @@ class _S extends State<InstallmentsScreen> {
   @override
   Widget build(BuildContext context) {
     final p = context.watch<TrackerProvider>();
-    final list = p.installmentSales.where(_match).toList();
+    // খোঁজা ও অবস্থার ফিল্টার একসঙ্গে কাজ করে।
+    final list = p.installmentSales
+        .where(_match)
+        .where((s) => matchesSaleQuery(s, _query))
+        .toList();
 
     return Scaffold(
       appBar: AppBar(
@@ -174,9 +181,12 @@ class _S extends State<InstallmentsScreen> {
             ),
             const SizedBox(height: 8),
             ...p.partnerIdsWithSales.map((id) {
-              final firstSale = p.installmentSales
-                  .firstWhere((e) => e.partnerId == id);
-              final name = partnerNameFor(id, firstSale.customPartnerName);
+              final matches = p.installmentSales
+                  .where((e) => e.partnerId == id)
+                  .toList();
+              final firstSale = matches.isNotEmpty ? matches.first : null;
+              final name = partnerNameFor(
+                  id, firstSale?.customPartnerName ?? '');
               return Card(
                 child: Padding(
                   padding: const EdgeInsets.all(14),
@@ -206,6 +216,11 @@ class _S extends State<InstallmentsScreen> {
             }),
           ],
           const SizedBox(height: 14),
+          SearchField(
+            hintText: 'IMEI, ক্রেতা, মোবাইল নম্বর, মডেল বা অ্যাপ্লিকেশন আইডি দিয়ে খুঁজুন',
+            onChanged: (v) => setState(() => _query = v),
+          ),
+          const SizedBox(height: 12),
           SingleChildScrollView(
             scrollDirection: Axis.horizontal,
             child: Row(
@@ -235,8 +250,8 @@ class _S extends State<InstallmentsScreen> {
             const SizedBox(
               height: 200,
               child: EmptyState(
-                title: 'এই ফিল্টারে কোনো বিক্রি নেই',
-                subtitle: 'অন্য ফিল্টার বেছে দেখুন',
+                title: 'এই ফিল্টার বা খোঁজায় কোনো বিক্রি নেই',
+                subtitle: 'অন্য ফিল্টার বা খোঁজার শব্দ বেছে দেখুন',
                 icon: Icons.filter_alt_outlined,
               ),
             )

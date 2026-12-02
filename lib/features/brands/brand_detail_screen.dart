@@ -18,7 +18,8 @@ class BrandDetailScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = context.watch<TrackerProvider>();
-    final t = p.targets.firstWhere((e) => e.brandId == brand.id);
+    final t = p.targetFor(brand.id, p.selectedMonth) ??
+        BrandTarget(brandId: brand.id, month: p.selectedMonth);
     final inc = p.incentives.where((e) => e.brandId == brand.id).toList();
     final emiSales = p.salesForBrand(brand.id);
     final emiPartners = kFinancePartners

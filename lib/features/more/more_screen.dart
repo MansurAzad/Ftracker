@@ -2,10 +2,13 @@ import 'package:flutter/material.dart';
 
 import '../../core/theme/app_theme.dart';
 import '../claims/claims_screen.dart';
+import '../customers/customers_screen.dart';
 import '../incentives/incentives_screen.dart';
 import '../installments/partners_screen.dart';
 import '../reports/reports_screen.dart';
+import '../sales/sales_screen.dart';
 import '../settings/settings_screen.dart';
+import '../stock/stock_screen.dart';
 
 /// "আরও" ট্যাব — কম-ব্যবহৃত অংশগুলো গুছিয়ে এক জায়গায়,
 /// যাতে নিচের নেভিগেশন পরিষ্কার ও টাইডি থাকে (৫টি ট্যাব মাত্র)।
@@ -46,6 +49,30 @@ class MoreScreen extends StatelessWidget {
         title: 'ফাইন্যান্স পার্টনার',
         subtitle: 'কোন ব্র্যান্ডের জন্য কোন পার্টনার, শর্ত ও সতর্কতা',
         page: const PartnersScreen(),
+      ),
+      _MoreItem(
+        icon: Icons.inventory_2_outlined,
+        color: AppColors.primary,
+        soft: AppColors.primarySoft,
+        title: 'স্টক',
+        subtitle: 'দোকানের স্টক — ব্র্যান্ড ও মডেল অনুযায়ী কত ফোন আছে',
+        page: const StockScreen(),
+      ),
+      _MoreItem(
+        icon: Icons.point_of_sale_outlined,
+        color: AppColors.success,
+        soft: AppColors.successSoft,
+        title: 'বিক্রি',
+        subtitle: 'নগদ ও কিস্তি (EMI) — সব বিক্রির তালিকা ও হিসাব',
+        page: const SalesScreen(),
+      ),
+      _MoreItem(
+        icon: Icons.people_outlined,
+        color: AppColors.info,
+        soft: AppColors.infoSoft,
+        title: 'গ্রাহক',
+        subtitle: 'ক্রেতাদের তালিকা ও প্রত্যেকের বিক্রির হিসাব',
+        page: const CustomersScreen(),
       ),
       _MoreItem(
         icon: Icons.backup_outlined,

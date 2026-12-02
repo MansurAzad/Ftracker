@@ -17,7 +17,7 @@ import '../database/app_database.dart';
 /// (Google Drive, WhatsApp, ইমেইল, ফোনের Downloads ইত্যাদি)।
 class BackupService {
   static const String appId = 'firoza_incentive_tracker';
-  static const int backupFormatVersion = 1;
+  static const int backupFormatVersion = 2;
 
   static String _stamp([DateTime? now]) =>
       DateFormat('yyyyMMdd_HHmm').format(now ?? DateTime.now());
@@ -48,10 +48,12 @@ class BackupService {
   }
 
   /// ফাইলটি আসলেই এই অ্যাপের ব্যাকআপ কিনা যাচাই করে।
+  /// v1 ও v2 — দুই সংস্করণের ব্যাকআপই চলে (v1-এ স্টক /
+  /// বিক্রি / কাস্টমার ছিল না — সেগুলো ঐচ্ছিক)।
   static String? validateBackup(Map<String, dynamic> json) {
     if (json['app'] != appId) return 'এটি এই অ্যাপের ব্যাকআপ ফাইল নয়।';
     final v = json['backupFormatVersion'];
-    if (v is! int || v > backupFormatVersion) {
+    if (v is! int || v < 1 || v > backupFormatVersion) {
       return 'ব্যাকআপের সংস্করণ মিলছে না — অ্যাপ আপডেট করে আবার চেষ্টা করুন।';
     }
     final data = json['data'];
@@ -63,6 +65,13 @@ class BackupService {
       'installmentSales',
     ]) {
       if (data[key] is! List) return 'ব্যাকআপ ফাইলে "$key" অংশটি নেই বা নষ্ট।';
+    }
+    // v2-তে নতুন অংশ — না থাকলে (v1 ব্যাকআপ) চলবে, তবে
+    // থাকলে অবশ্যই List হতে হবে।
+    for (final key in ['stockItems', 'sales', 'customers']) {
+      if (data.containsKey(key) && data[key] is! List) {
+        return 'ব্যাকআপ ফাইলে "$key" অংশটি নষ্ট।';
+      }
     }
     return null;
   }

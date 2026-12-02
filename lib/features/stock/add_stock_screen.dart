@@ -1,0 +1,190 @@
+// প্রোভাইডারের যে সদস্যগুলো এই স্ক্রিনের দরকার (শেয়ার্ড কন্ট্রাক্ট):
+//   provider.stockItems (List<StockItem>)
+//   provider.installmentSales (List<InstallmentSale>) — IMEI ডুপ্লিকেট যাচাই
+//   provider.addStockItem(StockItem)
+import 'dart:math';
+
+import 'package:flutter/material.dart';
+import 'package:provider/provider.dart';
+
+import '../../core/constants/brands.dart';
+import '../../core/utils/formatters.dart';
+import '../../core/utils/imei.dart';
+import '../../data/models/stock.dart';
+import '../../data/providers/tracker_provider.dart';
+
+/// স্টক-ইন ফর্ম — দোকানে নতুন মোবাইল ঢোকানো।
+/// IMEI আবশ্যিক, ১৫ সংখ্যার যাচাই + ডুপ্লিকেট গার্ড;
+/// কেনা দাম (cost) ভুল লেখা হলে ০ ধরে সেভ করা হয় না।
+class AddStockScreen extends StatefulWidget {
+  const AddStockScreen({super.key});
+
+  @override
+  State<AddStockScreen> createState() => _S();
+}
+
+class _S extends State<AddStockScreen> {
+  String brandId = 'xiaomi';
+  DateTime stockInDate = DateTime.now();
+
+  final model = TextEditingController();
+  final imei = TextEditingController();
+  final cost = TextEditingController();
+  final supplier = TextEditingController();
+  String? error;
+  String? imeiFieldError;
+
+  @override
+  void dispose() {
+    model.dispose();
+    imei.dispose();
+    cost.dispose();
+    supplier.dispose();
+    super.dispose();
+  }
+
+  void _save() {
+    final p = context.read<TrackerProvider>();
+    final imeiValue = imei.text.trim();
+
+    if (model.text.trim().isEmpty) {
+      setState(() => error = 'মোবাইলের মডেল লিখুন');
+      return;
+    }
+    final imeiErr = imeiError(imeiValue, required: true);
+    if (imeiErr != null) {
+      setState(() {
+        imeiFieldError = imeiErr;
+        error = imeiErr;
+      });
+      return;
+    }
+    // ডুপ্লিকেট গার্ড: স্টকের সব IMEI + আগের কিস্তি-বিক্রির IMEI।
+    final existing = <String>[
+      ...p.stockItems.map((e) => e.imei),
+      ...p.installmentSales.map((e) => e.imei),
+    ];
+    if (imeiExists(imeiValue, existing)) {
+      setState(() {
+        imeiFieldError = 'এই IMEI আগেই স্টকে/বিক্রিতে আছে';
+        error = 'এই IMEI আগেই স্টকে/বিক্রিতে আছে';
+      });
+      return;
+    }
+    // কেনা দাম: খালি বা ভুল লেখা হলে ০ ধরে সেভ করা হয় না।
+    final costText = cost.text.trim();
+    if (costText.isEmpty) {
+      setState(() => error = 'কেনা দাম লিখুন (০ হলেও ০ লিখুন)');
+      return;
+    }
+    final costValue = double.tryParse(costText);
+    if (costValue == null) {
+      setState(() => error = 'কেনা দামে শুধু সংখ্যা লিখুন');
+      return;
+    }
+    if (costValue < 0) {
+      setState(() => error = 'কেনা দাম ঋণাত্মক হতে পারে না');
+      return;
+    }
+
+    final item = StockItem(
+      id: '${DateTime.now().microsecondsSinceEpoch}-${Random().nextInt(999999)}',
+      brandId: brandId,
+      model: model.text.trim(),
+      imei: imeiValue,
+      cost: costValue,
+      supplier: supplier.text.trim(),
+      stockInDate: stockInDate,
+      status: StockStatus.inStock,
+    );
+    p.addStockItem(item);
+    Navigator.pop(context);
+  }
+
+  Future<void> _pickDate() async {
+    final d = await showDatePicker(
+      context: context,
+      initialDate: stockInDate,
+      firstDate: DateTime(2024),
+      lastDate: DateTime(2030),
+    );
+    if (d != null) setState(() => stockInDate = d);
+  }
+
+  InputDecoration _dec(String label, [String? hint]) => InputDecoration(
+        labelText: label,
+        hintText: hint,
+        border: const OutlineInputBorder(),
+      );
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      appBar: AppBar(title: const Text('নতুন স্টক যোগ করুন')),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          DropdownButtonFormField<String>(
+            value: brandId,
+            decoration: _dec('ব্র্যান্ড'),
+            items: kBrands
+                .map((b) =>
+                    DropdownMenuItem(value: b.id, child: Text(b.name)))
+                .toList(),
+            onChanged: (v) => setState(() => brandId = v!),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: model,
+            decoration: _dec('মডেল', 'যেমন: Redmi Note 13'),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: imei,
+            keyboardType: TextInputType.number,
+            maxLength: 15,
+            decoration: _dec('IMEI (১৫ সংখ্যা, আবশ্যিক)').copyWith(
+              errorText: imeiFieldError,
+              counterText: '',
+            ),
+            onChanged: (v) {
+              final e = imeiError(v, required: true);
+              if (e != imeiFieldError) {
+                setState(() => imeiFieldError = e);
+              }
+            },
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: cost,
+            keyboardType: TextInputType.number,
+            decoration: _dec('কেনা দাম (৳)'),
+          ),
+          const SizedBox(height: 12),
+          TextField(
+            controller: supplier,
+            decoration: _dec('সরবরাহকারী / সাপ্লায়ার (ঐচ্ছিক)'),
+          ),
+          const SizedBox(height: 12),
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('স্টকে ঢোকার তারিখ'),
+            subtitle: Text(Fmt.date(stockInDate)),
+            trailing: const Icon(Icons.calendar_month_outlined),
+            onTap: _pickDate,
+          ),
+          if (error != null) ...[
+            const SizedBox(height: 12),
+            Text(error!,
+                style: const TextStyle(
+                    color: Colors.red, fontWeight: FontWeight.w600)),
+          ],
+          const SizedBox(height: 20),
+          FilledButton(
+              onPressed: _save, child: const Text('স্টকে যোগ করুন')),
+          const SizedBox(height: 24),
+        ],
+      ),
+    );
+  }
+}

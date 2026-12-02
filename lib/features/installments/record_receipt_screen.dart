@@ -68,8 +68,14 @@ class _S extends State<RecordReceiptScreen> {
   @override
   Widget build(BuildContext context) {
     final p = context.watch<TrackerProvider>();
-    final sale = p.installmentSales
-        .firstWhere((e) => e.id == widget.saleId);
+    final matches =
+        p.installmentSales.where((e) => e.id == widget.saleId).toList();
+    if (matches.isEmpty) {
+      return const Scaffold(
+        body: Center(child: Text('বিক্রিটি পাওয়া যায়নি')),
+      );
+    }
+    final sale = matches.first;
     if (!_prefilled) {
       _prefilled = true;
       amount.text = sale.partnerOutstanding > 0

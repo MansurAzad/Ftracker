@@ -13,18 +13,45 @@ class BrandTarget {
   int get remainingQty => (targetQty-achievedQty).clamp(0, 999999999);
   BrandTarget copyWith({int? targetQty,int? achievedQty,double? targetAmount,double? achievedAmount,String? month}) => BrandTarget(brandId:brandId,targetQty:targetQty??this.targetQty,achievedQty:achievedQty??this.achievedQty,targetAmount:targetAmount??this.targetAmount,achievedAmount:achievedAmount??this.achievedAmount,month:month??this.month);
   Map<String, dynamic> toJson() => {'brandId': brandId, 'targetQty': targetQty, 'achievedQty': achievedQty, 'targetAmount': targetAmount, 'achievedAmount': achievedAmount, 'month': month};
-  factory BrandTarget.fromJson(Map<String, dynamic> j) => BrandTarget(brandId: j['brandId'] as String, targetQty: (j['targetQty'] ?? 0) as int, achievedQty: (j['achievedQty'] ?? 0) as int, targetAmount: ((j['targetAmount'] ?? 0) as num).toDouble(), achievedAmount: ((j['achievedAmount'] ?? 0) as num).toDouble(), month: (j['month'] ?? '') as String);
+  /// month না থাকলে / খালি থাকলে / পুরোনো 'চলতি মাস' লেখা থাকলে
+  /// '' হয় — কলার (provider) তখন নির্বাচিত মাস বসায়। কখনো
+  /// 'চলতি মাস' ডিফল্ট হিসেবে ফেরত দেওয়া হয় না।
+  factory BrandTarget.fromJson(Map<String, dynamic> j) {
+    final raw = j['month'];
+    final m = raw == null ? '' : raw.toString();
+    return BrandTarget(
+      brandId: (j['brandId'] ?? '') as String,
+      targetQty: ((j['targetQty'] ?? 0) as num).toInt(),
+      achievedQty: ((j['achievedQty'] ?? 0) as num).toInt(),
+      targetAmount: ((j['targetAmount'] ?? 0) as num).toDouble(),
+      achievedAmount: ((j['achievedAmount'] ?? 0) as num).toDouble(),
+      month: (m.isEmpty || m == 'চলতি মাস') ? '' : m,
+    );
+  }
 }
 class IncentiveRule {
   final String id, brandId, title, policyNote; final IncentiveType type; final double amountPerUnit; final String period;
   const IncentiveRule({required this.id, required this.brandId, required this.title, required this.type, this.amountPerUnit=0, this.period='', this.policyNote=''});
+  /// একটি নিয়মে [qty] পিস অর্জনে মোট অর্জিত ইনসেনটিভ।
+  double earnedForQty(int qty) => amountPerUnit * qty;
   Map<String, dynamic> toJson() => {'id': id, 'brandId': brandId, 'title': title, 'type': type.name, 'amountPerUnit': amountPerUnit, 'period': period, 'policyNote': policyNote};
   factory IncentiveRule.fromJson(Map<String, dynamic> j) => IncentiveRule(id: j['id'] as String, brandId: j['brandId'] as String, title: (j['title'] ?? '') as String, type: IncentiveType.values.firstWhere((e) => e.name == j['type'], orElse: () => IncentiveType.retailer), amountPerUnit: ((j['amountPerUnit'] ?? 0) as num).toDouble(), period: (j['period'] ?? '') as String, policyNote: (j['policyNote'] ?? '') as String);
 }
 class Claim {
   final String id, brandId, title; final double amount; final ClaimStatus status; final DateTime date;
-  const Claim({required this.id, required this.brandId, required this.title, required this.amount, required this.status, required this.date});
-  Claim copyWith({ClaimStatus? status}) => Claim(id:id,brandId:brandId,title:title,amount:amount,status:status??this.status,date:date);
-  Map<String, dynamic> toJson() => {'id': id, 'brandId': brandId, 'title': title, 'amount': amount, 'status': status.name, 'date': date.toIso8601String()};
-  factory Claim.fromJson(Map<String, dynamic> j) => Claim(id: j['id'] as String, brandId: j['brandId'] as String, title: (j['title'] ?? '') as String, amount: ((j['amount'] ?? 0) as num).toDouble(), status: ClaimStatus.values.firstWhere((e) => e.name == j['status'], orElse: () => ClaimStatus.pending), date: DateTime.parse(j['date'] as String));
+  /// ক্লেইমের রেফারেন্স নম্বর, যেমন 'FZ-AB12CD34'। পুরোনো (v1)
+  /// ব্যাকআপে না থাকলে '' হয়; নতুন ক্লেইমে provider তৈরি করে দেয়।
+  final String referenceNo;
+  const Claim({required this.id, required this.brandId, required this.title, required this.amount, required this.status, required this.date, this.referenceNo=''});
+  Claim copyWith({ClaimStatus? status, String? referenceNo, String? title, double? amount, DateTime? date, String? brandId}) => Claim(id:id,brandId:brandId??this.brandId,title:title??this.title,amount:amount??this.amount,status:status??this.status,date:date??this.date,referenceNo:referenceNo??this.referenceNo);
+  Map<String, dynamic> toJson() => {'id': id, 'brandId': brandId, 'title': title, 'amount': amount, 'status': status.name, 'date': date.toIso8601String(), 'referenceNo': referenceNo};
+  factory Claim.fromJson(Map<String, dynamic> j) => Claim(
+        id: j['id'] as String,
+        brandId: (j['brandId'] ?? '') as String,
+        title: (j['title'] ?? '') as String,
+        amount: ((j['amount'] ?? 0) as num).toDouble(),
+        status: ClaimStatus.values.firstWhere((e) => e.name == j['status'], orElse: () => ClaimStatus.pending),
+        date: j['date'] == null ? DateTime.now() : (DateTime.tryParse(j['date'].toString()) ?? DateTime.now()),
+        referenceNo: (j['referenceNo'] ?? '') as String,
+      );
 }

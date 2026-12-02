@@ -4,7 +4,9 @@ import 'package:provider/provider.dart';
 import '../../core/constants/brands.dart';
 import '../../core/constants/finance_partners.dart';
 import '../../core/utils/formatters.dart';
+import '../../core/utils/imei.dart';
 import '../../data/models/installment_sale.dart';
+import '../../data/models/stock.dart';
 import '../../data/providers/tracker_provider.dart';
 
 /// নতুন কিস্তি-বিক্রি যোগ করার ফর্ম।
@@ -35,6 +37,7 @@ class _S extends State<AddInstallmentSaleScreen> {
   final appId = TextEditingController();
   final note = TextEditingController();
   String? error;
+  String? imeiFieldError;
 
   @override
   void initState() {
@@ -99,6 +102,35 @@ class _S extends State<AddInstallmentSaleScreen> {
     if (model.text.trim().isEmpty) {
       setState(() => error = 'মোবাইলের মডেল লিখুন');
       return;
+    }
+    // IMEI ঐচ্ছিক, তবে লেখা থাকলে ১৫ সংখ্যার হতে হবে, আর
+    // আগেই স্টকে বা অন্য কোনো বিক্রিতে থাকলে সেভ করা যাবে না।
+    final imeiValue = imei.text.trim();
+    final imeiErr = imeiError(imeiValue, required: false);
+    if (imeiErr != null) {
+      setState(() {
+        imeiFieldError = imeiErr;
+        error = imeiErr;
+      });
+      return;
+    }
+    if (imeiValue.isNotEmpty) {
+      final p = context.read<TrackerProvider>();
+      final existing = <String>[
+        ...p.stockItems
+            .where((e) =>
+                e.status == StockStatus.inStock ||
+                e.status == StockStatus.sold)
+            .map((e) => e.imei),
+        ...p.installmentSales.map((e) => e.imei),
+      ];
+      if (imeiExists(imeiValue, existing)) {
+        setState(() {
+          imeiFieldError = 'এই IMEI আগেই স্টকে/বিক্রিতে আছে';
+          error = 'এই IMEI আগেই স্টকে/বিক্রিতে আছে';
+        });
+        return;
+      }
     }
     if (_total <= 0) {
       setState(() => error = 'মোবাইলের দাম লিখুন');
@@ -218,7 +250,18 @@ class _S extends State<AddInstallmentSaleScreen> {
           TextField(
             controller: imei,
             keyboardType: TextInputType.number,
-            decoration: _dec('IMEI (ঐচ্ছিক, মিলিয়ে দেখার জন্য ভালো)'),
+            maxLength: 15,
+            decoration:
+                _dec('IMEI (ঐচ্ছিক, মিলিয়ে দেখার জন্য ভালো)').copyWith(
+              errorText: imeiFieldError,
+              counterText: '',
+            ),
+            onChanged: (v) {
+              final e = imeiError(v, required: false);
+              if (e != imeiFieldError) {
+                setState(() => imeiFieldError = e);
+              }
+            },
           ),
           const SizedBox(height: 12),
           Row(children: [

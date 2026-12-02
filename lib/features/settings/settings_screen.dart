@@ -8,7 +8,11 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../../core/theme/app_theme.dart';
 import '../../core/utils/formatters.dart';
 import '../../data/backup/backup_service.dart';
+import '../../data/database/app_database.dart';
+import '../../data/providers/lock_provider.dart';
 import '../../data/providers/tracker_provider.dart';
+import '../../features/lock/lock_screen.dart';
+import '../../widgets/database_unavailable_banner.dart';
 
 /// ডেটা ও ব্যাকআপ — সব ডেটা একটিমাত্র ডাটাবেজে থাকে।
 /// এখান থেকে এক ট্যাপে পুরো ডেটার ব্যাকআপ ফাইল তৈরি করে
@@ -63,7 +67,36 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
-  Future<void> _backupJson() => _run(() async {
+  /// ব্যাকআপ/CSV শেয়ার করার আগের সতর্কতা — এই ফাইলে গ্রাহকের
+  /// নাম ও ফোন নম্বর প্লেইনটেক্সটে থাকে, WhatsApp/Drive/ইমেইলে
+  /// পাঠালে সেটি আর শুধু দোকানের হাতে থাকে না। শেয়ারের তিনটি
+  /// কাজের (JSON ব্যাকআপ, .db কপি, CSV) আগেই এটি দেখানো হয়।
+  /// true ফিরলে তবেই শেয়ার করা যাবে।
+  Future<bool> _confirmPlaintextShare() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('শেয়ার করার আগে নিশ্চিত হোন'),
+        content: const Text(
+          'এই ফাইলে গ্রাহকের নাম ও ফোন নম্বর আছে। '
+          'WhatsApp/Drive-এ পাঠানোর আগে নিশ্চিত হোন।',
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('বাতিল')),
+          FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('শেয়ার করুন')),
+        ],
+      ),
+    );
+    return ok == true;
+  }
+
+  Future<void> _backupJson() async {
+    if (!await _confirmPlaintextShare()) return;
+    return _run(() async {
         final file = await BackupService.createJsonBackup(
             TrackerProvider.appVersion);
         await _markBackupDone();
@@ -72,21 +105,33 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 '(এই ফাইল দিয়ে রিস্টোর করা যাবে)');
         _toast('ব্যাকআপ তৈরি হয়েছে: ${file.path.split('/').last}');
       });
+  }
 
-  Future<void> _backupDatabase() => _run(() async {
+  Future<void> _backupDatabase() async {
+    if (!await _confirmPlaintextShare()) return;
+    return _run(() async {
+        // .db কপি করার আগে ডাটাবেজ checkpoint করে বন্ধ করা
+        // হয়, নইলে কপিতে শেষের লেখাগুলো বাদ পড়তে পারে।
+        // কপি শেষে ডাটাবেজ আবার খোলা হয়।
+        await AppDatabase.instance.checkpointAndClose();
         final File file = await BackupService.createDatabaseCopy();
+        await AppDatabase.instance.reopen();
         await _markBackupDone();
         await BackupService.shareFile(file,
             text: 'Firoza Enterprise — ডাটাবেজ ফাইলের কপি');
         _toast('ডাটাবেজ কপি তৈরি হয়েছে');
       });
+  }
 
-  Future<void> _exportCsv(TrackerProvider p) => _run(() async {
+  Future<void> _exportCsv(TrackerProvider p) async {
+    if (!await _confirmPlaintextShare()) return;
+    return _run(() async {
         final file = await BackupService.createCsvFile(
             'firoza_installments', p.installmentCsv());
         await BackupService.shareFile(file,
             text: 'কিস্তি বিক্রির হিসাব (CSV)');
       });
+  }
 
   Future<void> _restore() async {
     Map<String, dynamic>? json;
@@ -133,9 +178,79 @@ class _SettingsScreenState extends State<SettingsScreen> {
     });
   }
 
+  // ---- PIN লক (নিরাপত্তা) ----
+  // প্রবাহ:
+  // - সেট: LockScreen(setup) → দুই ধাপে নতুন পিন → setPin।
+  // - পরিবর্তন: ১) LockScreen(verify) দিয়ে বর্তমান পিন যাচাই
+  //   (সফল হলে যাচাই হওয়া PIN স্ট্রিং ফেরত আসে), ২) LockScreen
+  //   (change) দিয়ে নতুন পিন → setPin।
+  // - সরানো: ১) LockScreen(verify) দিয়ে বর্তমান পিন যাচাই,
+  //   ২) নিশ্চিতকরণ ডায়ালগ, ৩) removePin(যাচাই হওয়া PIN)।
+  Future<void> _setPin() async {
+    final ok = await Navigator.push<bool>(
+      context,
+      MaterialPageRoute(
+          builder: (_) => const LockScreen(mode: LockMode.setup)),
+    );
+    if (ok == true && mounted) {
+      _toast('PIN সেট হয়েছে — এখন থেকে অ্যাপ খুলতে পিন লাগবে');
+    }
+  }
+
+  /// বর্তমান PIN যাচাই করে যাচাই হওয়া PIN স্ট্রিং ফেরত দেয়;
+  /// বাতিল/ভুল হলে null।
+  Future<String?> _verifyCurrentPin() async {
+    final pin = await Navigator.push<String>(
+      context,
+      MaterialPageRoute(
+          builder: (_) => const LockScreen(mode: LockMode.verify)),
+    );
+    return pin;
+  }
+
+  Future<void> _changePin() async {
+    final currentPin = await _verifyCurrentPin();
+    if (currentPin == null || !mounted) return;
+    final ok = await Navigator.push<bool>(
+      context,
+      MaterialPageRoute(
+          builder: (_) => const LockScreen(mode: LockMode.change)),
+    );
+    if (ok == true && mounted) _toast('PIN পরিবর্তন হয়েছে');
+  }
+
+  Future<void> _removePin() async {
+    final currentPin = await _verifyCurrentPin();
+    if (currentPin == null || !mounted) return;
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('PIN সরিয়ে ফেলবেন?'),
+        content: const Text(
+            'এরপর অ্যাপ খুলতে আর পিন লাগবে না — ফোন হাতে পেলেই '
+            'যে কেউ অ্যাপের ডেটা দেখতে পারবে।'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('বাতিল')),
+          FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('PIN সরান')),
+        ],
+      ),
+    );
+    if (confirm != true || !mounted) return;
+    final removed =
+        await context.read<LockProvider>().removePin(currentPin);
+    if (mounted) {
+      _toast(removed ? 'PIN সরানো হয়েছে' : 'PIN সরানো যায়নি');
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final p = context.watch<TrackerProvider>();
+    final lock = context.watch<LockProvider>();
     final theme = Theme.of(context);
     return Scaffold(
       appBar: AppBar(title: const Text('ডেটা ও ব্যাকআপ')),
@@ -205,6 +320,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
           ),
           const SizedBox(height: 8),
+          // ডাটাবেজ খোলা যায়নি — এখন যা লিখবেন তা অ্যাপ বন্ধ
+          // করলে মুছে যাবে (মেমরিতে চলছে)।
+          DatabaseUnavailableBanner(visible: !p.databaseAvailable),
+          if (!p.databaseAvailable) const SizedBox(height: 8),
           Text('ব্যাকআপ', style: theme.textTheme.titleLarge),
           const SizedBox(height: 4),
           Text(
@@ -261,6 +380,38 @@ class _SettingsScreenState extends State<SettingsScreen> {
             icon: const Icon(Icons.restore_outlined),
             label: const Text('ব্যাকআপ থেকে রিস্টোর করুন'),
           ),
+          const SizedBox(height: 16),
+          Text('নিরাপত্তা (PIN লক)', style: theme.textTheme.titleLarge),
+          const SizedBox(height: 4),
+          Text(
+            lock.pinSet
+                ? 'অ্যাপ খুলতে ৪ সংখ্যার পিন লাগে। PIN ভুলে গেলে তা '
+                    'ফেরত পাওয়া যাবে না — শুধু ব্যাকআপ থেকে ডেটা '
+                    'রিস্টোর করা যাবে।'
+                : '৪ সংখ্যার পিন সেট করলে অ্যাপ খুলতে পিন লাগবে — '
+                    'ফোন অন্যের হাতে গেলেও অ্যাপের ডেটা দেখা যাবে না।',
+            style: theme.textTheme.bodySmall,
+          ),
+          const SizedBox(height: 12),
+          if (!lock.pinSet)
+            FilledButton.icon(
+              onPressed: _busy ? null : _setPin,
+              icon: const Icon(Icons.lock_outlined),
+              label: const Text('PIN সেট করুন'),
+            )
+          else ...[
+            OutlinedButton.icon(
+              onPressed: _busy ? null : _changePin,
+              icon: const Icon(Icons.password_outlined),
+              label: const Text('PIN পরিবর্তন করুন'),
+            ),
+            const SizedBox(height: 10),
+            OutlinedButton.icon(
+              onPressed: _busy ? null : _removePin,
+              icon: const Icon(Icons.lock_open_outlined),
+              label: const Text('PIN সরান'),
+            ),
+          ],
           const SizedBox(height: 24),
           Card(
             color: AppColors.infoSoft,
